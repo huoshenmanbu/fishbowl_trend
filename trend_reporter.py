@@ -6,6 +6,8 @@ import logging
 from datetime import datetime
 from html import escape
 from tabulate import tabulate
+from instrument_catalog import GROUP_NAMES, METRIC_NOTES
+from report_fields import FIELDS, format_field
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger('trend_reporter')
@@ -17,280 +19,58 @@ class TrendReporter:
         self.notifier = notifier
     
     def generate_text_report(self, results, title="鱼盆趋势模型v2.0"):
-        """
-        生成文本格式报告
-        :param results: 分析结果列表
-        :param title: 报告标题
-        :return: str, 报告文本
-        """
-        today = datetime.now().strftime('%Y.%m.%d')
-        
-        # 构建表格数据
-        table_data = []
-        for result in results:
-            # 在状态上添加颜色
-            status = '\033[32mYES\033[0m' if result['status'] == 'YES' else '\033[31mNO\033[0m'
-            
-            # 格式化涨跌幅和偏离率，添加颜色
-            price_change = result['price_change_pct']
-            price_change_str = f"\033[32m{price_change:+.2f}%\033[0m" if price_change >= 0 else f"\033[31m{price_change:.2f}%\033[0m"
-            
-            deviation = result['deviation_rate']
-            deviation_str = f"\033[32m{deviation:.2f}%\033[0m" if deviation >= 0 else f"\033[31m{deviation:.2f}%\033[0m"
-            
-            interval_change = result['interval_change_pct']
-            interval_change_str = f"\033[32m{interval_change:+.2f}%\033[0m" if interval_change >= 0 else f"\033[31m{interval_change:.2f}%\033[0m"
-            
-            ma_sig = result.get('ma5_ma10_signal') or ''
-            
-            row = [
-                result['rank'],
-                result['index_code'],
-                result['index_name'],
-                status,
-                price_change_str,
-                result['current_price'],
-                result['threshold'],
-                deviation_str,
-                ma_sig,
-                result['status_change_time'],
-                interval_change_str
-            ]
-            table_data.append(row)
-        
-        # 表头
-        headers = ['趋势\n强度', '代码', '名称', '状态', '涨幅%', '现价', 
-                   '临界\n值点', '偏离率%', 'MA5/\nMA10', '状态转\n变时间', '区间涨幅\n%']
-        
-        # 生成表格
-        report = f"{title}    日期: {today}\n"
-        report += "数据仅供市场风格趋势分析，不提供投资建议\n\n"
-        report += tabulate(table_data, headers=headers, tablefmt='simple', numalign='right', stralign='left')
-        
-        return report
-    
+        sections = [title, '数据仅供市场历史风格趋势观察，不提供投资建议']
+        for group in dict.fromkeys(r.get('group', 'market') for r in results):
+            rows = [r for r in results if r.get('group', 'market') == group]
+            date = rows[0].get('report_date', '未知')
+            sections.append(f"{GROUP_NAMES.get(group, group)} · 日期：{date}")
+            sections.append(tabulate([[format_field(row, key) for key, _ in FIELDS] for row in rows],
+                                     headers=[label for _, label in FIELDS], tablefmt='simple', disable_numparse=True))
+            for row in rows:
+                if row.get('error_reason'):
+                    sections.append(f"{row['index_name']}：{row['error_reason']}")
+        sections.append(METRIC_NOTES)
+        return '\n\n'.join(sections)
+
     def generate_simple_report(self, results, summary=None):
-        """
-        生成简化版报告（适合微信推送）
-        :param results: 分析结果列表
-        :param summary: 摘要信息
-        :return: str
-        """
-        today = datetime.now().strftime('%Y-%m-%d')
-        
-        report = f"【鱼盆趋势模型 {today}】\n\n"
-        
-        # 添加摘要信息
-        if summary:
-            report += f"📊 市场概况\n"
-            report += f"总计: {summary['total']}个指数\n"
-            report += f"趋势向上(YES): {summary['yes_count']}个\n"
-            report += f"趋势向下(NO): {summary['no_count']}个\n"
-            
-            if summary['new_yes']:
-                report += f"\n🔥 新转YES: {', '.join(summary['new_yes'])}\n"
-            if summary['new_no']:
-                report += f"❄️ 新转NO: {', '.join(summary['new_no'])}\n"
-            
-            report += "\n" + "="*30 + "\n\n"
-        
-        # YES状态指数
-        yes_indices = [r for r in results if r['status'] == 'YES']
-        if yes_indices:
-            report += "✅ 趋势向上(YES):\n"
-            for r in yes_indices:
-                report += f"\n{r['rank']}. {r['index_name']} ({r['index_code']})\n"
-                report += f"   现价: {r['current_price']}, 临界值: {r['threshold']}\n"
-                report += f"   偏离率: {r['deviation_rate']:.2f}%\n"
-                report += f"   区间涨幅: {r['interval_change_pct']:+.2f}%\n"
-                report += f"   状态转变时间: {r['status_change_time']}\n"
-            report += "\n"
-        
-        # NO状态指数
-        no_indices = [r for r in results if r['status'] == 'NO']
-        if no_indices:
-            report += "❌ 趋势向下(NO):\n"
-            for r in no_indices:
-                report += f"\n{r['rank']}. {r['index_name']} ({r['index_code']})\n"
-                report += f"   现价: {r['current_price']}, 临界值: {r['threshold']}\n"
-                report += f"   偏离率: {r['deviation_rate']:.2f}%\n"
-                report += f"   区间跌幅: {r['interval_change_pct']:+.2f}%\n"
-                report += f"   状态转变时间: {r['status_change_time']}\n"
-        
-        return report
-    
+        return self.generate_text_report(results)
+
     def generate_html_report(self, results, title="鱼盆趋势模型v2.0"):
-        """
-        生成HTML格式报告
-        :param results: 分析结果列表
-        :param title: 报告标题
-        :return: str, HTML文本
-        """
-        today = datetime.now().strftime('%Y.%m.%d')
-        
-        html = f"""
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="color-scheme" content="light only">
-    <title>{title}</title>
-    <style>
-        body {{
-            font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-            margin: 20px;
-            background-color: #f6f9fb !important;
-            color: #222 !important;
-        }}
-        .header {{
-            text-align: center;
-            margin-bottom: 20px;
-        }}
-        .header h1 {{
-            margin: 10px 0;
-            color: #222 !important;
-        }}
-        .header p {{
-            color: #666 !important;
-            margin: 5px 0;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            background-color: white !important;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-            border: 1px solid #d1d5db;
-        }}
-        th {{
-            background: linear-gradient(180deg, #e0e7ef, #cdd7e5) !important;
-            color: #333 !important;
-            padding: 12px;
-            text-align: left;
-            font-weight: bold;
-            border: 1px solid #d1d5db;
-        }}
-        td {{
-            padding: 10px 12px;
-            border: 1px solid #d1d5db;
-            color: #222 !important;
-        }}
-        tr:nth-child(even) {{
-            background-color: #fafbfc !important;
-        }}
-        tr:hover {{
-            background-color: #f0f7ff !important;
-        }}
-        .status-yes {{
-            color: #e53935 !important;
-            font-weight: bold;
-        }}
-        .status-no {{
-            color: #00b050 !important;
-            font-weight: bold;
-        }}
-        .positive {{
-            color: #f44336 !important;
-            font-weight: 700 !important;
-        }}
-        .negative {{
-            color: #00b050 !important;
-            font-weight: 700 !important;
-        }}
-        .rank {{
-            font-weight: bold;
-            color: #333 !important;
-            background: #f8f9fa !important;
-        }}
-        .cross-bull {{
-            color: #f44336 !important;
-            font-weight: 700 !important;
-        }}
-        .cross-bear {{
-            color: #00b050 !important;
-            font-weight: 700 !important;
-        }}
-        
-        /* 移动端优化 */
-        @media (max-width: 768px) {{
-            body {{
-                margin: 10px;
-                font-size: 14px;
-            }}
-            table {{
-                font-size: 12px;
-            }}
-            th, td {{
-                padding: 8px 4px;
-            }}
-            .header h1 {{
-                font-size: 18px;
-            }}
-        }}
-    </style>
-</head>
-<body>
-    <div class="header">
-        <h1>{title}</h1>
-        <p>日期: {today}</p>
-        <p>数据仅供市场风格趋势分析，不提供投资建议</p>
-    </div>
-    <table>
-        <thead>
-            <tr>
-                <th>趋势强度</th>
-                <th>代码</th>
-                <th>名称</th>
-                <th>状态</th>
-                <th>涨幅%</th>
-                <th>现价</th>
-                <th>临界值点</th>
-                <th>偏离率</th>
-                <th>MA5/MA10</th>
-                <th>状态转变时间</th>
-                <th>区间涨幅%</th>
-            </tr>
-        </thead>
-        <tbody>
-"""
-        
-        for result in results:
-            status_class = 'status-yes' if result['status'] == 'YES' else 'status-no'
-            price_change_class = 'positive' if result['price_change_pct'] >= 0 else 'negative'
-            interval_change_class = 'positive' if result['interval_change_pct'] >= 0 else 'negative'
-            sig = result.get('ma5_ma10_signal') or ''
-            if sig in ('金叉', '多头'):
-                cross_class = 'cross-bull'
-            elif sig in ('死叉', '空头'):
-                cross_class = 'cross-bear'
-            else:
-                cross_class = ''
-            
-            sig_safe = escape(sig)
-            html += f"""
-            <tr>
-                <td class="rank">{result['rank']}</td>
-                <td>{result['index_code']}</td>
-                <td>{result['index_name']}</td>
-                <td class="{status_class}">{result['status']}</td>
-                <td class="{price_change_class}">{result['price_change_pct']:+.2f}%</td>
-                <td>{result['current_price']}</td>
-                <td>{result['threshold']}</td>
-                <td>{result['deviation_rate']:.2f}%</td>
-                <td class="{cross_class}">{sig_safe}</td>
-                <td>{result['status_change_time']}</td>
-                <td class="{interval_change_class}">{result['interval_change_pct']:+.2f}%</td>
-            </tr>
-"""
-        
-        html += """
-        </tbody>
-    </table>
-</body>
-</html>
-"""
-        return html
-    
+        sections = []
+        for group in dict.fromkeys(r.get('group', 'market') for r in results):
+            rows = [r for r in results if r.get('group', 'market') == group]
+            heading = escape(GROUP_NAMES.get(group, group))
+            date = escape(str(rows[0].get('report_date', '未知')))
+            body = []
+            for row in rows:
+                cells = []
+                for key, _ in FIELDS:
+                    css = ''
+                    if key in ('price_change_pct', 'deviation_rate', 'interval_change_pct') and row.get(key) is not None:
+                        css = 'positive' if row[key] >= 0 else 'negative'
+                        if key == 'deviation_rate':
+                            css += ' deviation'
+                    cells.append(f'<td class="{css}">{escape(format_field(row, key))}</td>')
+                css = 'changed' if row.get('is_status_change') else ''
+                note = escape(row.get('error_reason') or row.get('history_note') or '')
+                body.append(f'<tr class="{css}" title="{note}">' + ''.join(cells) + '</tr>')
+            headers = ''.join(f'<th scope="col">{escape(label)}</th>' for _, label in FIELDS)
+            notes = ''.join(f"<li>{escape(row['index_name'])}：{escape(row['error_reason'])}</li>" for row in rows if row.get('error_reason'))
+            sections.append(f'<section><h2>{heading} · {date}</h2><div class="scroll"><table><thead><tr>{headers}</tr></thead><tbody>{"".join(body)}</tbody></table></div><ul>{notes}</ul></section>')
+        return f'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{escape(title)}</title>
+<style>
+body{{font:14px/1.5 system-ui,sans-serif;background:#f5f7fa;color:#18212b;margin:24px}}
+h1{{font-size:25px}}h2{{font-size:18px;margin-top:28px}}.scroll{{overflow-x:auto;background:white}}
+table{{border-collapse:collapse;white-space:nowrap;width:100%}}td,th{{padding:9px 12px;border-bottom:1px solid #dfe4ea;text-align:right}}
+th{{background:#e2e7ec}}td:nth-child(2),td:nth-child(3){{text-align:left}}
+.positive{{color:#b32636}}.negative{{color:#17734f}}.deviation.positive{{background:#f9d6dc}}
+.deviation.negative{{background:#d3e8b2}}tr.changed td{{background:#fff3a3}}
+.note{{max-width:1100px;color:#536170}}li{{color:#88510b}}section{{margin-bottom:24px}}
+</style></head><body><h1>{escape(title)}</h1>
+<p>数据仅供市场历史风格趋势观察，不提供投资建议</p>{''.join(sections)}
+<p class="note">{escape(METRIC_NOTES)}</p></body></html>'''
+
     def send_wechat_report(self, results, summary=None):
         """发送微信报告"""
         if not self.notifier:

@@ -7,6 +7,7 @@ import os
 import sys
 import json
 import logging
+import tempfile
 import pandas as pd
 
 logging.basicConfig(
@@ -91,36 +92,30 @@ def test_data_source_meta_routing():
     logger.info("=" * 50)
     logger.info("测试数据源元信息路由")
     logger.info("=" * 50)
-    try:
-        from index_data_source import IndexDataSource
+    from index_data_source import IndexDataSource
 
-        class MockIndexDataSource(IndexDataSource):
-            def _fetch_hk_from_yahoo(self, index_code, start_date, end_date):
-                return None
+    class MockIndexDataSource(IndexDataSource):
+        def _fetch_hk_from_yahoo(self, index_code, start_date, end_date):
+            return None
 
-            def _fetch_hk_from_sina(self, index_code, start_date, end_date):
-                return None
+        def _fetch_hk_from_sina(self, index_code, start_date, end_date):
+            return None
 
-            def _fetch_hk_from_tencent(self, index_code, start_date, end_date):
-                return pd.DataFrame([{
-                    'trade_date': pd.to_datetime('2026-05-07'),
-                    'open': 1.0, 'high': 1.1, 'low': 0.9, 'close': 1.0, 'volume': 1
-                }])
+        def _fetch_hk_from_tencent(self, index_code, start_date, end_date):
+            return pd.DataFrame([{
+                'trade_date': pd.to_datetime('2026-05-07'),
+                'open': 1.0, 'high': 1.1, 'low': 0.9, 'close': 1.0, 'volume': 1
+            }])
 
-        ds = MockIndexDataSource()
+    ds = MockIndexDataSource()
+    with tempfile.TemporaryDirectory() as cache_dir:
+        ds.cache_path = cache_dir
         df = ds.get_index_quote('HSI00001', '2026-01-01', '2026-05-07', force_refresh=True)
         assert not df.empty, "应命中腾讯港股模拟结果"
         meta = ds.get_last_fetch_meta('HSI00001')
         assert meta.get('source') == 'tencent_hk', f"source 误标: {meta}"
         assert meta.get('data_quality') == 'fresh', f"quality 异常: {meta}"
         logger.info("✅ 数据源元信息路由测试通过")
-        return True
-    except AssertionError as e:
-        logger.error(f"❌ 数据源元信息断言失败: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"❌ 数据源元信息测试异常: {str(e)}", exc_info=True)
-        return False
 
 
 def test_hk_no_synthetic_fallback():
@@ -128,42 +123,98 @@ def test_hk_no_synthetic_fallback():
     logger.info("=" * 50)
     logger.info("测试港股不补造历史数据")
     logger.info("=" * 50)
-    try:
-        from index_data_source import IndexDataSource
+    from index_data_source import IndexDataSource
 
-        class MockIndexDataSource(IndexDataSource):
-            def _fetch_hk_from_yahoo(self, index_code, start_date, end_date):
-                return None
+    class MockIndexDataSource(IndexDataSource):
+        def _fetch_hk_from_yahoo(self, index_code, start_date, end_date):
+            return None
 
-            def _fetch_hk_from_tencent(self, index_code, start_date, end_date):
-                return None
+        def _fetch_hk_from_tencent(self, index_code, start_date, end_date):
+            return None
 
-            def _get_sina_hk_current(self, sina_code):
-                return {
-                    'name': 'mock',
-                    'current_price': 100.0,
-                    'change_pct': 0.0,
-                    'open': 100.0,
-                    'high': 101.0,
-                    'low': 99.0
-                }
+        def _get_sina_hk_current(self, sina_code):
+            return {
+                'name': 'mock',
+                'current_price': 100.0,
+                'change_pct': 0.0,
+                'open': 100.0,
+                'high': 101.0,
+                'low': 99.0
+            }
 
-            def _get_sina_hk_historical(self, sina_code, start_date, end_date):
-                return None
+        def _get_sina_hk_historical(self, sina_code, start_date, end_date):
+            return None
 
-        ds = MockIndexDataSource()
+    ds = MockIndexDataSource()
+    with tempfile.TemporaryDirectory() as cache_dir:
+        ds.cache_path = cache_dir
         df = ds.get_index_quote('HSI00001', '2026-01-01', '2026-05-07', force_refresh=True)
         assert df.empty, "仅有实时价时应返回空，不得补造历史数据"
         meta = ds.get_last_fetch_meta('HSI00001')
         assert meta.get('data_quality') == 'missing', f"质量标记应为 missing: {meta}"
         logger.info("✅ 港股不补造历史数据测试通过")
-        return True
-    except AssertionError as e:
-        logger.error(f"❌ 港股不补造历史断言失败: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"❌ 港股不补造历史测试异常: {str(e)}", exc_info=True)
-        return False
+
+
+def test_ths_official_priority_routing():
+    """单元测试：同花顺官方启用时应优先命中"""
+    logger.info("=" * 50)
+    logger.info("测试同花顺官方优先路由")
+    logger.info("=" * 50)
+    from index_data_source import IndexDataSource
+
+    class MockTHSOfficial:
+        def is_enabled(self):
+            return True
+
+        def get_index_quote(self, index_code, start_date, end_date):
+            return pd.DataFrame([{
+                'trade_date': pd.to_datetime('2026-05-07'),
+                'open': 1.0, 'high': 1.1, 'low': 0.9, 'close': 1.0, 'volume': 1, 'amount': 2
+            }]), ''
+
+    class MockIndexDataSource(IndexDataSource):
+        def __init__(self):
+            super().__init__()
+            self.ths_official = MockTHSOfficial()
+
+        def _fetch_from_tencent(self, index_code, start_date, end_date):
+            raise AssertionError("不应走到腾讯回退")
+
+    ds = MockIndexDataSource()
+    with tempfile.TemporaryDirectory() as cache_dir:
+        ds.cache_path = cache_dir
+        df = ds.get_index_quote('399300', '2026-01-01', '2026-05-07', force_refresh=True)
+        assert not df.empty, "同花顺官方应返回有效数据"
+        meta = ds.get_last_fetch_meta('399300')
+        assert meta.get('source') == 'ths_official', f"source 误标: {meta}"
+        assert meta.get('data_quality') == 'fresh', f"quality 异常: {meta}"
+        logger.info("✅ 同花顺官方优先路由测试通过")
+
+
+def test_ths_official_circuit_breaker():
+    """单元测试：同花顺连续失败后进入冷却熔断"""
+    logger.info("=" * 50)
+    logger.info("测试同花顺轻量熔断")
+    logger.info("=" * 50)
+    from ths_official_data_source import THSOfficialDataSource
+
+    ds = THSOfficialDataSource()
+    ds.config['enabled'] = True
+    ds.config['base_url'] = 'http://127.0.0.1:9/unreachable'
+    ds.config['timeout'] = 1
+    ds.config['circuit_breaker_failures'] = 2
+    ds.config['circuit_breaker_cooldown_seconds'] = 60
+
+    # 连续两次失败触发熔断
+    _, err1 = ds.get_index_quote('399300', '2026-01-01', '2026-05-07')
+    _, err2 = ds.get_index_quote('399300', '2026-01-01', '2026-05-07')
+    assert err1 != 'ths_official_circuit_open', f"首次不应直接熔断: {err1}"
+    assert err2 != 'ths_official_circuit_open', f"第二次应是失败触发，不是预先熔断: {err2}"
+
+    # 第三次应被熔断短路
+    _, err3 = ds.get_index_quote('399300', '2026-01-01', '2026-05-07')
+    assert err3 == 'ths_official_circuit_open', f"应进入熔断冷却: {err3}"
+    logger.info("✅ 同花顺轻量熔断测试通过")
 
 
 def test_trend_analyzer():
@@ -291,8 +342,10 @@ def main():
         '配置文件': test_config(),
         '数据源': test_data_source(),
         'MA5/MA10信号': test_ma5_ma10_signal_compute(),
-        '数据源元信息': test_data_source_meta_routing(),
-        '港股不补造': test_hk_no_synthetic_fallback(),
+        '数据源元信息': test_data_source_meta_routing() is None,
+        '港股不补造': test_hk_no_synthetic_fallback() is None,
+        '同花顺官方优先': test_ths_official_priority_routing() is None,
+        '同花顺轻量熔断': test_ths_official_circuit_breaker() is None,
         '趋势分析': test_trend_analyzer(),
         '报告生成': test_reporter()
     }

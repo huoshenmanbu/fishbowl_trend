@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "base_url": "",
+  "token": "",
+  "token_env": "THS_OFFICIAL_TOKEN",
+  "timeout": 12,
+  "circuit_breaker_failures": 5,
+  "circuit_breaker_cooldown_seconds": 1800,
+  "symbol_map": {
+    "1B0688": "1B0688",
+    "399006": "399006",
+    "399300": "399300",
+    "399905": "399905",
+    "1B0852": "1B0852",
+    "HSI00001": "HSI00001",
+    "HSCEI00": "HSCEI00",
+    "HST00011": "HST00011"
+  }
+}

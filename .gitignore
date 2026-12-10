@@ -41,6 +41,7 @@ data/index_quote/*.csv
 data/trend_status/*.json
 data/trend_status/*.txt
 data/trend_status/*.html
+data/trend_status/rank_history/
 
 # 保留目录结构但忽略内容
 !data/index_quote/.gitkeep

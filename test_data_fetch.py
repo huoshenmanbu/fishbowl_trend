@@ -63,6 +63,9 @@ def test_single_index(data_source, index_code, index_name):
         logger.error(f"获取{index_code}数据异常", exc_info=True)
         return False
 
+# This diagnostic takes its instrument arguments from the CLI loop below.
+test_single_index.__test__ = False
+
 def main():
     """主测试函数"""
     print("开始测试数据获取功能...")

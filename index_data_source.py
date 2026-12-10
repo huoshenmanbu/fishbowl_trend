@@ -8,10 +8,14 @@ import logging
 import pandas as pd
 import requests
 import time
+import json
+from pathlib import Path
+from instrument_catalog import YAHOO_INDICES, SPOT_METALS, THS_BOARDS, CSI_INDICES, HK_ALIASES
 from datetime import datetime, timedelta
 from urllib3.exceptions import ProtocolError
 from requests.exceptions import ChunkedEncodingError
 from market_data_source import MarketDataSource
+from ths_official_data_source import THSOfficialDataSource
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,6 +32,7 @@ class IndexDataSource:
         os.makedirs(self.cache_path, exist_ok=True)
         self.cache_ttl = 3600  # 缓存1小时
         self.market_data = MarketDataSource()
+        self.ths_official = THSOfficialDataSource()
         self.last_fetch_meta = {}
         self._session = requests.Session()
         # 默认遵循系统网络设置；遇到代理握手异常时在单次请求内自动回退直连
@@ -112,7 +117,7 @@ class IndexDataSource:
             'error_reason': ''
         })
     
-    def get_index_quote(self, index_code, start_date, end_date, force_refresh=False):
+    def get_index_quote(self, index_code, start_date, end_date, force_refresh=False, min_rows=1):
         """
         获取指数行情数据
         :param index_code: 指数代码
@@ -121,79 +126,166 @@ class IndexDataSource:
         :param force_refresh: 是否强制刷新
         :return: DataFrame
         """
-        # 932000 当前仍未找到稳定、可直接落地的免费历史源，先保持短路
-        if index_code == '932000':
-            self._set_fetch_meta(index_code, '', 'missing', 'no_direct_mapping_932000')
-            return pd.DataFrame()
-
+        # v3 isolates old caches (in particular the former gold-futures substitution).
+        provider_code = HK_ALIASES.get(index_code, index_code)
+        cache_file = os.path.join(self.cache_path, f"v3_{index_code}_{start_date}_{end_date}.csv")
         self._set_fetch_meta(index_code, '', 'missing', '')
-
-        # 检查缓存
-        cache_file = os.path.join(self.cache_path, f"{index_code}_{end_date.replace('-', '')}.csv")
-        if not force_refresh and os.path.exists(cache_file):
-            # 检查缓存时间
-            cache_time = os.path.getmtime(cache_file)
-            if time.time() - cache_time < self.cache_ttl:
+        cached = None
+        cached_source = 'cache'
+        cache_candidate = cache_file
+        if not force_refresh and not os.path.exists(cache_candidate):
+            # A historical report can reuse a wider recent download. The start
+            # may differ only by weekend days, when none of these markets trades.
+            for candidate in sorted(Path(self.cache_path).glob(f'v3_{index_code}_*.csv'),
+                                    key=lambda path: path.stat().st_mtime, reverse=True):
+                window = candidate.stem.rsplit('_', 2)
+                if len(window) != 3:
+                    continue
+                cached_start, cached_end = window[-2:]
                 try:
-                    df = pd.read_csv(cache_file, parse_dates=['trade_date'])
-                    logger.info(f"从缓存加载{index_code}数据，共{len(df)}条")
-                    self._set_fetch_meta(index_code, 'cache', 'cache_fresh', '')
-                    return df
-                except Exception as e:
-                    logger.warning(f"缓存读取失败: {str(e)}")
-        
-        # 从数据源获取（优先级：腾讯 -> 搜狐 -> 东方财富 -> 新浪 -> 网易）
-        df = self._fetch_from_tencent(index_code, start_date, end_date)
-        if df is not None and not df.empty:
-            self._set_fetch_meta(index_code, 'tencent', 'fresh', '')
-
-        if df is None or df.empty:
-            logger.warning(f"腾讯财经获取{index_code}失败，尝试搜狐证券")
-            df = self._fetch_from_sohu(index_code, start_date, end_date)
-            if df is not None and not df.empty:
-                self._set_fetch_meta(index_code, 'sohu', 'fresh', '')
-
-        if df is None or df.empty:
-            logger.warning(f"搜狐证券获取{index_code}失败，尝试东方财富")
-            df = self._fetch_from_eastmoney(index_code, start_date, end_date)
-        meta = self.get_last_fetch_meta(index_code)
-        # 宁缺毋滥：无直接映射时不再尝试“兼容源”以免误抓其他标的
-        if meta.get('error_reason', '').startswith('no_direct_mapping_'):
-            return pd.DataFrame()
-        if df is None or df.empty:
-            logger.warning(f"东方财富获取{index_code}失败，尝试新浪财经")
-            df = self._fetch_from_sina(index_code, start_date, end_date)
-            if df is not None and not df.empty:
-                self._set_fetch_meta(index_code, 'sina', 'fresh', '')
-        if df is None or df.empty:
-            logger.warning(f"新浪财经获取{index_code}失败，尝试网易财经")
-            df = self._fetch_from_netease(index_code, start_date, end_date)
-            if df is not None and not df.empty:
-                self._set_fetch_meta(index_code, 'netease', 'fresh', '')
-        
-        # 保存缓存
-        if df is not None and not df.empty:
+                    weekend_gap = pd.bdate_range(start_date, pd.Timestamp(cached_start) - pd.Timedelta(days=1)).empty
+                    if cached_end >= end_date and (cached_start <= start_date or weekend_gap):
+                        cache_candidate = str(candidate)
+                        break
+                except ValueError:
+                    continue
+        if not force_refresh and os.path.exists(cache_candidate):
             try:
-                df.to_csv(cache_file, index=False)
-                logger.info(f"{index_code}数据已保存至缓存，共{len(df)}条")
-            except Exception as e:
-                logger.error(f"保存缓存失败: {str(e)}")
+                cached = pd.read_csv(cache_candidate, parse_dates=['trade_date'])
+                if '__source' in cached:
+                    cached_source = str(cached.pop('__source').iloc[0])
+                cached = self._normalize_quote(cached, start_date, end_date)
+                if len(cached) >= min_rows and time.time() - os.path.getmtime(cache_candidate) < self.cache_ttl:
+                    self._set_fetch_meta(index_code, cached_source, 'cache_fresh')
+                    return cached
+            except Exception as exc:
+                logger.warning("缓存读取失败 %s: %s", index_code, exc)
+
+        candidates = []
+        if self.ths_official.is_enabled():
+            candidates.append(('ths_official', None))
+        if index_code in YAHOO_INDICES:
+            candidates.append(('yahoo_index', self._fetch_global_index))
+        elif index_code in SPOT_METALS:
+            candidates.append(('sina_spot', self._fetch_spot_metals))
+        elif index_code in THS_BOARDS:
+            candidates.append(('ths_board', self._fetch_from_ths_board))
+        elif provider_code in {'HSI00001', 'HSCEI00', 'HST00011'}:
+            candidates.append(('hong_kong', self._fetch_from_hk))
         else:
-            # 各源失败后，若存在历史缓存（且非强制刷新），可回退为 stale
-            if (not force_refresh) and os.path.exists(cache_file):
+            if index_code in CSI_INDICES:
+                candidates.append(('csindex', self._fetch_from_csindex))
+            candidates.extend([
+                ('tencent', self._fetch_from_tencent), ('sohu', self._fetch_from_sohu),
+                ('eastmoney', self._fetch_from_eastmoney), ('sina', self._fetch_from_sina),
+                ('netease', self._fetch_from_netease),
+            ])
+        errors = []
+        for source, fetch in candidates:
+            try:
+                if fetch is None:
+                    df, error = self.ths_official.get_index_quote(provider_code, start_date, end_date)
+                    if error:
+                        errors.append(error)
+                else:
+                    df = fetch(provider_code, start_date, end_date)
+                df = self._normalize_quote(df, start_date, end_date)
+                if df.empty:
+                    errors.append(source + '_empty')
+                    continue
+                if len(df) < min_rows:
+                    errors.append(f'{source}_insufficient_history:{len(df)}/{min_rows}')
+                    continue
+                actual_source = self.get_last_fetch_meta(provider_code).get('source') if source == 'hong_kong' else source
+                self._set_fetch_meta(index_code, actual_source or source, 'fresh')
+                stored = df.copy()
+                stored['__source'] = actual_source or source
                 try:
-                    df_cache = pd.read_csv(cache_file, parse_dates=['trade_date'])
-                    if not df_cache.empty:
-                        logger.warning(f"{index_code}实时源失败，回退历史缓存，共{len(df_cache)}条")
-                        self._set_fetch_meta(index_code, 'cache', 'cache_stale', 'fetch_failed_use_cache')
-                        return df_cache
-                except Exception as e:
-                    logger.warning(f"{index_code}历史缓存回退失败: {str(e)}")
-            if not self.get_last_fetch_meta(index_code).get('error_reason'):
-                self._set_fetch_meta(index_code, '', 'missing', 'all_sources_failed')
-        
-        return df if df is not None else pd.DataFrame()
-    
+                    stored.to_csv(cache_file, index=False)
+                except OSError as exc:
+                    logger.warning('行情已获取，但无法写入缓存 %s: %s', index_code, exc)
+                return df
+            except Exception as exc:
+                errors.append(source + '_' + type(exc).__name__)
+                logger.warning("%s 获取 %s 失败: %s", source, index_code, exc)
+        reason = ';'.join(errors) or 'all_sources_failed'
+        if cached is not None and len(cached) >= min_rows:
+            self._set_fetch_meta(index_code, cached_source, 'cache_stale', reason)
+            return cached
+        self._set_fetch_meta(index_code, '', 'missing', reason)
+        return pd.DataFrame()
+
+    @staticmethod
+    def _normalize_quote(df, start_date, end_date):
+        if df is None or df.empty or not {'trade_date', 'close'}.issubset(df.columns):
+            return pd.DataFrame()
+        df = df.copy()
+        df['trade_date'] = pd.to_datetime(df['trade_date'], errors='coerce').dt.normalize()
+        df['close'] = pd.to_numeric(df['close'], errors='coerce')
+        df = df.dropna(subset=['trade_date', 'close'])
+        df = df[(df['close'] > 0) & (df['close'] < float('inf')) &
+                df['trade_date'].between(pd.Timestamp(start_date), pd.Timestamp(end_date))]
+        if 'volume' in df:
+            df['volume'] = pd.to_numeric(df['volume'], errors='coerce')
+        return df.sort_values('trade_date').drop_duplicates('trade_date', keep='last').reset_index(drop=True)
+
+    def _fetch_from_csindex(self, index_code, start_date, end_date):
+        symbol = CSI_INDICES.get(index_code)
+        if not symbol:
+            return None
+        response = self._http_get(
+            'https://www.csindex.com.cn/csindex-home/perf/index-perf',
+            params={'indexCode': symbol, 'startDate': start_date.replace('-', ''),
+                    'endDate': end_date.replace('-', '')},
+            referer='https://www.csindex.com.cn/', timeout=12,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = payload.get('data') or []
+        # Reject any response for a different instrument.
+        if not rows or any(str(row.get('indexCode')) != symbol for row in rows):
+            return None
+        df = pd.DataFrame(rows).rename(columns={'tradeDate': 'trade_date', 'tradingVol': 'volume'})
+        return df[['trade_date', 'open', 'high', 'low', 'close', 'volume']]
+
+    def _fetch_global_index(self, index_code, start_date, end_date):
+        symbol = YAHOO_INDICES.get(index_code)
+        if not symbol:
+            return None
+        response = self._http_get(
+            f'https://query1.finance.yahoo.com/v8/finance/chart/{symbol}',
+            params={'period1': int(pd.Timestamp(start_date, tz='UTC').timestamp()),
+                    'period2': int((pd.Timestamp(end_date, tz='UTC') + pd.Timedelta(days=1)).timestamp()),
+                    'interval': '1d'}, timeout=12,
+        )
+        response.raise_for_status()
+        result = (response.json().get('chart', {}).get('result') or [None])[0]
+        if not result or result['meta'].get('symbol') != symbol:
+            return None
+        quotes = result['indicators']['quote'][0]
+        df = pd.DataFrame(quotes)
+        dates = pd.to_datetime(result['timestamp'], unit='s', utc=True)
+        df['trade_date'] = dates.tz_convert(result['meta']['exchangeTimezoneName']).tz_localize(None).normalize()
+        return df
+
+    def _fetch_spot_metals(self, index_code, start_date, end_date):
+        symbol = SPOT_METALS.get(index_code)
+        if not symbol:
+            return None
+        response = self._http_get(
+            'https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_daily=/GlobalFuturesService.getGlobalFuturesDailyKLine',
+            params={'symbol': symbol}, referer='https://finance.sina.com.cn/', timeout=12,
+        )
+        response.raise_for_status()
+        text = response.text
+        begin, end = text.find('['), text.rfind(']')
+        if begin < 0 or end < begin:
+            return None
+        df = pd.DataFrame(json.loads(text[begin:end + 1])).rename(columns={'date': 'trade_date'})
+        # OTC spot has no unified traded volume; do not manufacture a volume ratio.
+        df['volume'] = float('nan')
+        return df
+
     def _fetch_from_eastmoney(self, index_code, start_date, end_date):
         """从东方财富获取指数数据"""
         try:
@@ -203,7 +295,7 @@ class IndexDataSource:
                 logger.info(f"从华尔街见闻获取{index_code}数据")
                 df = self._fetch_from_wsj(index_code, start_date, end_date)
                 if df is not None and not df.empty:
-                    self._set_fetch_meta(index_code, 'yahoo_gold', 'fresh', '')
+                    self._set_fetch_meta(index_code, 'sina_spot', 'fresh', '')
                 return df
             elif index_code == '883418':  # 微盘股指数
                 # 使用同花顺板块历史线
@@ -234,9 +326,8 @@ class IndexDataSource:
                 em_code = "1.000016"
             elif index_code.startswith('1B0852'):  # 中证1000
                 em_code = "1.000852"
-            elif index_code == '932000':  # 中证2000（未知映射，宁缺毋滥）
-                self._set_fetch_meta(index_code, '', 'missing', 'no_direct_mapping_932000')
-                return None
+            elif index_code in CSI_INDICES:
+                return self._fetch_from_csindex(index_code, start_date, end_date)
             elif index_code.startswith('88'):  # 北证指数
                 em_code = f"0.{index_code}"
             elif index_code.startswith('899'):  # 北证指数
@@ -308,55 +399,9 @@ class IndexDataSource:
             return None
     
     def _fetch_from_wsj(self, index_code, start_date, end_date):
-        """从雅虎财经获取贵金属数据"""
-        try:
-            # 使用雅虎财经API获取黄金价格
-            symbol = "GC=F"  # 黄金期货代码
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-            params = {
-                "period1": int(pd.to_datetime(start_date).timestamp()),
-                "period2": int(pd.to_datetime(end_date).timestamp()),
-                "interval": "1d",
-                "includePrePost": "false"
-            }
-            headers = {
-                "User-Agent": "Mozilla/5.0"
-            }
-            
-            response = self._http_get(
-                url,
-                params=params,
-                timeout=10,
-                extra_headers=headers,
-            )
-            data = response.json()
-            
-            if data.get('chart', {}).get('result'):
-                result = data['chart']['result'][0]
-                timestamps = result['timestamp']
-                quotes = result['indicators']['quote'][0]
-                
-                records = []
-                for i, ts in enumerate(timestamps):
-                    date = datetime.fromtimestamp(ts)
-                    records.append({
-                        'trade_date': date,
-                        'close': quotes['close'][i],
-                        'open': quotes['open'][i],
-                        'high': quotes['high'][i],
-                        'low': quotes['low'][i],
-                        'volume': quotes['volume'][i]
-                    })
-                df = pd.DataFrame(records)
-                df = df.sort_values('trade_date').reset_index(drop=True)
-                logger.info(f"华尔街见闻获取{index_code}数据成功，共{len(df)}条")
-                return df
-            return None
-            
-        except Exception as e:
-            logger.error(f"华尔街见闻获取{index_code}失败: {str(e)}")
-            return None
-    
+        """Compatibility entry point; obtain actual spot metals, never futures."""
+        return self._fetch_spot_metals(index_code, start_date, end_date)
+
     def _fetch_from_hk(self, index_code, start_date, end_date):
         """获取港股指数数据，支持多个数据源"""
         # 先尝试当前可用性更好的腾讯财经
@@ -982,7 +1027,7 @@ class IndexDataSource:
         883418 是同花顺微盘股指数，对应 thshy/detail/code/883418。
         """
         try:
-            if index_code != '883418':
+            if index_code not in THS_BOARDS:
                 return None
 
             start = pd.to_datetime(start_date)
@@ -1008,6 +1053,7 @@ class IndexDataSource:
                     extra_headers={'Host': 'd.10jqka.com.cn'},
                 )
                 text = (response.text or '').strip()
+                text = text.rstrip(';')
                 if '(' not in text or not text.endswith(')'):
                     logger.warning(f"同花顺板块接口返回格式错误: {index_code} year={year}")
                     continue

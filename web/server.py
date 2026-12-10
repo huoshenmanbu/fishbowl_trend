@@ -5,6 +5,7 @@ import json
 import subprocess
 import threading
 import os
+import sys
 import secrets
 from functools import wraps
 from time import time
@@ -125,12 +126,16 @@ def api_refresh():
         def run_main():
             global refresh_running, refresh_finished_at, refresh_last_error
             try:
-                # Respect PYTHON env var if provided, otherwise use default 'python'
-                python_exe = os.environ.get('PYTHON', 'python')
+                # Keep the server's virtual environment unless explicitly overridden.
+                python_exe = os.environ.get('PYTHON', sys.executable)
                 # Set PYTHONIOENCODING to ensure correct character encoding
                 my_env = os.environ.copy()
                 my_env['PYTHONIOENCODING'] = 'utf-8'
-                my_env['TZ'] = 'Asia/Shanghai'
+                # Windows CRT does not interpret IANA TZ names correctly.
+                if os.name == 'nt':
+                    my_env.pop('TZ', None)
+                else:
+                    my_env['TZ'] = 'Asia/Shanghai'
                 completed = subprocess.run(
                     [python_exe, str(main_py)],
                     cwd=str(PROJECT_ROOT),

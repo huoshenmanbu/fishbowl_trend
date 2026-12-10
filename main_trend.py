@@ -7,6 +7,7 @@ import os
 import sys
 import json
 import argparse
+from atomic_json import write_json
 import logging
 from datetime import datetime
 
@@ -24,6 +25,7 @@ logger = logging.getLogger('main_trend')
 from index_data_source import IndexDataSource
 from index_trend_analyzer import IndexTrendAnalyzer
 from trend_reporter import TrendReporter
+from instrument_catalog import GROUP_NAMES, METRIC_NOTES
 
 # 可选：导入原有的微信通知器
 WECHAT_AVAILABLE = False
@@ -55,6 +57,9 @@ def load_index_config():
 
 def main():
     """主程序"""
+    # Redirected Windows consoles may default to GBK, which cannot encode emoji.
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='鱼盆趋势模型 - 实时信号分析系统')
     parser.add_argument('--task', default='analyze', 
                        choices=['analyze', 'report', 'push', 'html'],
@@ -64,7 +69,16 @@ def main():
                        help='输出方式: console-控制台, file-文件, both-两者都输出')
     parser.add_argument('--force-refresh', action='store_true',
                        help='强制刷新数据，忽略缓存')
+    parser.add_argument('--date', help='历史报告截止日期 YYYY-MM-DD；不读取未来行情')
+    parser.add_argument('--include-additional', action='store_true', help='包含原有光伏ETF、中证新能、中证银行自选组')
     args = parser.parse_args()
+    if args.date:
+        try:
+            requested = datetime.strptime(args.date, '%Y-%m-%d')
+            if requested.date() > datetime.now().date():
+                parser.error('--date 不能晚于今天')
+        except ValueError:
+            parser.error('--date 格式应为 YYYY-MM-DD')
     
     logger.info("="*50)
     logger.info(f"鱼盆趋势模型启动 - 任务类型: {args.task}")
@@ -92,13 +106,17 @@ def main():
     
     # 执行分析
     logger.info(f"开始分析{len(config['indices'])}个指数...")
-    results = analyzer.analyze_all_indices(config['indices'])
+    instruments = [dict(item, group='market') for item in config['indices']]
+    instruments += [dict(item, group='sector') for item in config.get('sectors', [])]
+    if args.include_additional:
+        instruments += [dict(item, group='additional') for item in config.get('additional_indices', [])]
+    results = analyzer.analyze_all_indices(instruments, force_refresh=args.force_refresh, as_of=args.date)
     
     if not results:
         logger.error("分析失败，无结果")
         return
     
-    logger.info(f"分析完成，共{len(results)}个指数有效")
+    logger.info(f"分析完成，共{len(results)}个标的，{sum(r['status'] != 'MISSING' for r in results)}个有效")
     
     # 获取摘要信息
     summary = analyzer.get_status_change_summary(results)
@@ -109,18 +127,20 @@ def main():
         logger.info(f"新转NO: {', '.join(summary['new_no'])}")
     
     # 根据任务类型处理结果
+    report_date = results[0]['report_date']
+    payload = {
+        'schema_version': 3, 'update_time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'report_date': report_date, 'requested_date': args.date or datetime.now().strftime('%Y-%m-%d'),
+        'summary': summary, 'results': results, 'metric_notes': METRIC_NOTES,
+        'groups': [{'id': group, 'name': name} for group, name in GROUP_NAMES.items()
+                   if any(row['group'] == group for row in results)],
+    }
+    # Historical reports never replace the live dashboard. Use an atomic replacement for readers.
+    filename = f'trend_result_{args.date}.json' if args.date else 'latest_trend_result.json'
+    result_file = os.path.join('data/trend_status', filename)
+    os.makedirs(os.path.dirname(result_file), exist_ok=True)
+    write_json(result_file, payload)
     if args.task == 'analyze':
-        # 仅分析，保存结果
-        result_file = 'data/trend_status/latest_trend_result.json'
-        os.makedirs(os.path.dirname(result_file), exist_ok=True)
-        with open(result_file, 'w', encoding='utf-8') as f:
-            json.dump({
-                'update_time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'summary': summary,
-                'results': results
-            }, f, ensure_ascii=False, indent=2)
-        logger.info(f"分析结果已保存至{result_file}")
-        
         # 输出文本报告到控制台
         print("\n" + reporter.generate_text_report(results, title="鱼盆趋势模型v2.0"))
     
@@ -132,7 +152,7 @@ def main():
             print("\n" + report)
         
         if args.output in ['file', 'both']:
-            report_file = f"data/trend_status/trend_report_{datetime.now().strftime('%Y%m%d')}.txt"
+            report_file = f"data/trend_status/trend_report_{report_date.replace('-', '')}.txt"
             os.makedirs(os.path.dirname(report_file), exist_ok=True)
             with open(report_file, 'w', encoding='utf-8') as f:
                 f.write(report)
@@ -141,7 +161,7 @@ def main():
     elif args.task == 'html':
         # 生成HTML报告
         html_report = reporter.generate_html_report(results)
-        html_file = f"data/trend_status/trend_report_{datetime.now().strftime('%Y%m%d')}.html"
+        html_file = f"data/trend_status/trend_report_{report_date.replace('-', '')}.html"
         os.makedirs(os.path.dirname(html_file), exist_ok=True)
         with open(html_file, 'w', encoding='utf-8') as f:
             f.write(html_report)
