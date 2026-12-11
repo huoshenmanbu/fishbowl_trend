@@ -66,3 +66,5 @@ htmlcov/
 dmypy.json
 
 .gitnexus
+/data/trend_status/collection.lock
+/data/trend_status/refresh.lock

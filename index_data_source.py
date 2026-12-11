@@ -10,6 +10,7 @@ import requests
 import time
 import json
 from pathlib import Path
+from uuid import uuid4
 from instrument_catalog import YAHOO_INDICES, SPOT_METALS, THS_BOARDS, CSI_INDICES, HK_ALIASES
 from datetime import datetime, timedelta
 from urllib3.exceptions import ProtocolError
@@ -117,7 +118,7 @@ class IndexDataSource:
             'error_reason': ''
         })
     
-    def get_index_quote(self, index_code, start_date, end_date, force_refresh=False, min_rows=1):
+    def get_index_quote(self, index_code, start_date, end_date, force_refresh=False, min_rows=1, expected_date=None):
         """
         获取指数行情数据
         :param index_code: 指数代码
@@ -196,14 +197,23 @@ class IndexDataSource:
                 if len(df) < min_rows:
                     errors.append(f'{source}_insufficient_history:{len(df)}/{min_rows}')
                     continue
+                if expected_date and df['trade_date'].iloc[-1].date().isoformat() != expected_date:
+                    errors.append(source + '_session_unavailable')
+                    continue
                 actual_source = self.get_last_fetch_meta(provider_code).get('source') if source == 'hong_kong' else source
                 self._set_fetch_meta(index_code, actual_source or source, 'fresh')
                 stored = df.copy()
                 stored['__source'] = actual_source or source
+                temporary = Path(cache_file + f'.{uuid4().hex}.tmp')
                 try:
-                    stored.to_csv(cache_file, index=False)
+                    stored.to_csv(temporary, index=False)
+                    os.replace(temporary, cache_file)
                 except OSError as exc:
                     logger.warning('行情已获取，但无法写入缓存 %s: %s', index_code, exc)
+                    if expected_date:
+                        raise
+                finally:
+                    temporary.unlink(missing_ok=True)
                 return df
             except Exception as exc:
                 errors.append(source + '_' + type(exc).__name__)
@@ -266,6 +276,11 @@ class IndexDataSource:
         df = pd.DataFrame(quotes)
         dates = pd.to_datetime(result['timestamp'], unit='s', utc=True)
         df['trade_date'] = dates.tz_convert(result['meta']['exchangeTimezoneName']).tz_localize(None).normalize()
+        meta = result['meta']
+        if not df.empty and meta.get('regularMarketTime') and meta.get('regularMarketPrice') == df.iloc[-1]['close']:
+            stamp = pd.Timestamp(meta['regularMarketTime'], unit='s', tz='UTC')
+            if stamp.tz_convert(meta['exchangeTimezoneName']).date() == df.iloc[-1]['trade_date'].date():
+                df.loc[df.index[-1], 'quote_as_of'] = stamp.isoformat()
         return df
 
     def _fetch_spot_metals(self, index_code, start_date, end_date):

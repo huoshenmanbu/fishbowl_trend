@@ -7,7 +7,7 @@ import os
 import sys
 import json
 import argparse
-from atomic_json import write_json
+from atomic_json import collection_lock, write_json
 import logging
 from datetime import datetime
 
@@ -193,7 +193,10 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        with collection_lock('data/trend_status', timeout=90) as acquired:
+            if not acquired:
+                raise TimeoutError('Scheduled collection is still running')
+            main()
     except KeyboardInterrupt:
         logger.info("程序被用户中断")
         print("\n⚠️ 程序被用户中断")

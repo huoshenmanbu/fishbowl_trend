@@ -7,6 +7,7 @@ import threading
 import os
 import sys
 import secrets
+from contextlib import ExitStack
 from functools import wraps
 from time import time
 from datetime import datetime
@@ -14,6 +15,10 @@ from datetime import datetime
 # Server sits in fishvowl_trend/web, project root is parent
 WEB_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = WEB_DIR.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from atomic_json import collection_lock, write_json
+
 DATA_PATH = PROJECT_ROOT / 'data' / 'trend_status' / 'latest_trend_result.json'
 
 print(f'''
@@ -42,17 +47,23 @@ def add_security_headers(response):
 # 限制请求频率
 request_history = {}
 request_history_lock = threading.Lock()
-refresh_lock = threading.Lock()
-refresh_running = False
-refresh_started_at = None
-refresh_finished_at = None
-refresh_last_error = ''
+def refresh_status():
+    path = DATA_PATH.with_name('refresh_status.json')
+    if path.exists():
+        return json.loads(path.read_text(encoding='utf-8'))
+    return dict(running=False, started_at=None, finished_at=None, last_error='')
+
+
+def refresh_lock():
+    return collection_lock(DATA_PATH.parent, name='refresh.lock')
+
+
 def rate_limit(max_requests=10, window=60):  # 每分钟最多10次请求
     def decorator(f):
         @wraps(f)
         def wrapped(*args, **kwargs):
             now = time()
-            remote_addr = request.remote_addr
+            remote_addr = (request.remote_addr, request.endpoint)
 
             with request_history_lock:
                 # 清理过期的请求记录
@@ -113,18 +124,18 @@ def api_latest():
 @app.route('/api/refresh', methods=['POST'])
 @rate_limit(max_requests=5, window=60)
 def api_refresh():
-    """If JSON payload has {"run":true} we try to run main_trend.py in background, then return latest JSON if available."""
+    """If JSON payload has {"run":true} run the market collector in the background, then return latest JSON if available."""
     payload = request.get_json(silent=True) or {}
     run = bool(payload.get('run'))
     result = {'ok': True, 'triggered_run': run}
 
     if run:
-        main_py = PROJECT_ROOT / 'main_trend.py'
-        if not main_py.exists():
-            return jsonify({'ok': False, 'error': 'main_trend.py not found', 'path': str(main_py)}), 404
+        collector_py = PROJECT_ROOT / 'market_scheduler.py'
+        if not collector_py.exists():
+            return jsonify({'ok': False, 'error': 'market_scheduler.py not found', 'path': str(collector_py)}), 404
 
         def run_main():
-            global refresh_running, refresh_finished_at, refresh_last_error
+            error = ''
             try:
                 # Keep the server's virtual environment unless explicitly overridden.
                 python_exe = os.environ.get('PYTHON', sys.executable)
@@ -137,36 +148,40 @@ def api_refresh():
                 else:
                     my_env['TZ'] = 'Asia/Shanghai'
                 completed = subprocess.run(
-                    [python_exe, str(main_py)],
+                    [python_exe, str(collector_py), '--refresh'],
                     cwd=str(PROJECT_ROOT),
                     timeout=600,
                     env=my_env
                 )
                 if completed.returncode != 0:
-                    with refresh_lock:
-                        refresh_last_error = f'main_trend.py exited with code {completed.returncode}'
-            except Exception as e:
-                print('Error running main_trend.py:', e)
-                with refresh_lock:
-                    refresh_last_error = str(e)
+                    error = f'market_scheduler.py exited with code {completed.returncode}'
+            except Exception as exc:
+                error = str(exc)
             finally:
-                with refresh_lock:
-                    refresh_running = False
-                    refresh_finished_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                try:
+                    status.update(running=False, last_error=error,
+                                  finished_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+                    write_json(status_path, status)
+                finally:
+                    owner.close()
 
-        with refresh_lock:
-            global refresh_running, refresh_started_at, refresh_finished_at, refresh_last_error
-            if refresh_running:
+        # Keep the OS lock until the background thread publishes its final status.
+        with ExitStack() as stack:
+            if not stack.enter_context(refresh_lock()):
                 result['triggered_run'] = False
-                result['message'] = 'main_trend.py is already running'
+                result['message'] = 'market_scheduler.py is already running'
             else:
-                refresh_running = True
-                refresh_started_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                refresh_finished_at = None
-                refresh_last_error = ''
-                t = threading.Thread(target=run_main, daemon=True)
-                t.start()
-                result['message'] = 'started background run of main_trend.py'
+                status_path = DATA_PATH.with_name('refresh_status.json')
+                status = dict(running=True, started_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                              finished_at=None, last_error='')
+                write_json(status_path, status)
+                owner = stack.pop_all()
+                try:
+                    threading.Thread(target=run_main, daemon=True).start()
+                except Exception:
+                    owner.close()
+                    raise
+                result['message'] = 'started background run of market_scheduler.py'
 
     # Return latest data if available
     try:
@@ -186,14 +201,12 @@ def api_refresh():
 @app.route('/api/refresh/status')
 @rate_limit(max_requests=30, window=60)
 def api_refresh_status():
-    with refresh_lock:
-        return jsonify({
-            'ok': True,
-            'running': refresh_running,
-            'started_at': refresh_started_at,
-            'finished_at': refresh_finished_at,
-            'last_error': refresh_last_error,
-        })
+    with refresh_lock() as idle:
+        status = refresh_status()
+        if idle and status['running']:
+            status['last_error'] = '上次刷新意外中断'
+        status['running'] = not idle
+        return jsonify(ok=True, **status)
 
 
 if __name__ == '__main__':

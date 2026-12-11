@@ -224,14 +224,19 @@ class WebRefreshRegressionTests(unittest.TestCase):
         import os
         import sys
         import web.server as server
-        server.refresh_running = False
-        with patch.dict(os.environ, {'TZ': 'Asia/Shanghai'}), \
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(server, 'DATA_PATH', Path(directory, 'latest.json')), \
+                patch.dict(os.environ, {'TZ': 'Asia/Shanghai'}), \
                 patch.object(server.threading, 'Thread') as thread, \
                 patch.object(server.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
             os.environ.pop('PYTHON', None)
             response = server.app.test_client().post('/api/refresh', json={'run': True})
             self.assertEqual(response.status_code, 200)
+            client = server.app.test_client()
+            self.assertTrue(client.get('/api/refresh/status').get_json()['running'])
+            self.assertFalse(client.post('/api/refresh', json={'run': True}).get_json()['triggered_run'])
             thread.call_args.kwargs['target']()
+            self.assertFalse(client.get('/api/refresh/status').get_json()['running'])
             self.assertEqual(run.call_args.args[0][0], sys.executable)
             if os.name == 'nt':
                 self.assertNotIn('TZ', run.call_args.kwargs['env'])

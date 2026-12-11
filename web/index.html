@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="color-scheme" content="light only" />
   <title>鱼盆趋势 — 趋势结果</title>
-  <link rel="stylesheet" href="/responsive.css?v=20261015-2" />
+  <link rel="stylesheet" href="/responsive.css?v=20261210-1" />
 </head>
 <body>
   <div class="card">
@@ -16,7 +16,7 @@
     <div class="meta">数据仅供市场风格趋势分析，不提供投资建议</div>
 
     <div class="controls">
-      <button id="refreshBtn" class="btn">获取最新趋势 <span id="loadingIcon" class="loader" style="display:none"></span></button>
+      <button hidden id="refreshBtn" class="btn">获取最新趋势 <span id="loadingIcon" class="loader" style="display:none"></span></button>
       <div id="status" class="small muted" role="status"> </div>
     </div>
 
@@ -53,12 +53,15 @@
     }
 
     function formatTrendStatus(status) {
-      return status === 'YES' || status === 'NO' ? status : '—';
+      if (status === 'YES') return '<span class="trend-badge trend-yes">YES</span>';
+      if (status === 'NO') return '<span class="trend-badge trend-no">NO</span>';
+      return '<span class="trend-badge trend-missing">缺失</span>';
     }
 
     // 显示数据的函数
     function formatValue(value, key) {
       if (value == null || value === '' || (typeof value === 'number' && !Number.isFinite(value))) return '—';
+      if (key === 'expected_at' || key === 'quote_as_of') return escapeHtml(String(value).slice(0, 19).replace('T', ' '));
       if (typeof value !== 'number') return escapeHtml(String(value));
       if (key === 'rank') return String(value);
       if (key === 'rank_change') return value > 0 ? '+' + value : String(value);
@@ -70,21 +73,22 @@
       const color = key => row[key] == null ? '' : (row[key] >= 0 ? 'model-up' : 'model-down');
       const fields = [['current_price','现价'],['threshold','20日均线'],['deviation_rate','偏离率'],['volume_ratio','量比'],
         ['rank_change','排名变化'],['status_change_time','状态转换时间'],['interval_change_pct','区间涨跌幅'],
-        ['rank_reference_date','排名对比日期'],['status','鱼盆状态'],
+        ['trade_date','行情日期'],['collected_at','采集时间（北京）'],['expected_at','计划采集（北京）'],['quote_as_of','行情时间（北京）'],['rank_reference_date','排名对比日期'],['status','鱼盆状态'],['close_status','收盘状态'],
         ['ma5_ma10_signal','MA5 / MA10'],['source','数据来源'],['data_quality','数据质量']];
       const values = fields.map(([key, label]) => {
         const value = key === 'data_quality' ? (qualityNames[row[key]] || '未标注') :
           key === 'status' && row[key] === 'MISSING' ? '缺失' : row[key];
         return `<div><dt>${label}</dt><dd class="${key === 'interval_change_pct' ? color(key) : ''}">${formatValue(value, key)}</dd></div>`;
       }).join('');
-      const note = row.error_reason || row.history_note || '';
-      const marker = row.is_status_change ? ' · 转换' : row.status === 'MISSING' ? ' · 缺失' : '';
+      const note = [row.error_reason, row.history_note].filter(Boolean).join(' · ');
+      const stale = ['lagging', 'cache_stale'].includes(row.data_quality);
+      const marker = stale ? ' · 行情滞后' : row.is_status_change ? ' · 转换' : row.status === 'MISSING' ? ' · 缺失' : '';
       const deviation = row.deviation_rate;
       const barWidth = Number.isFinite(deviation) ? Math.min(50, Math.abs(deviation) / scale * 50) : 0;
       const rankText = row.rank_change == null ? '—' : row.rank_change > 0 ? `↑ ${row.rank_change}` : row.rank_change < 0 ? `↓ ${Math.abs(row.rank_change)}` : '持平';
       return `<details class="quote-card ${row.is_status_change ? 'changed' : ''}">
         <summary class="quote-summary">
-          <span class="quote-identity"><span class="quote-name"><span class="quote-rank">${formatValue(row.rank,'rank')}</span>${escapeHtml(row.index_name || '')}</span><span class="quote-code">${escapeHtml(row.index_code || '')} · <span aria-label="鱼盆状态 ${formatTrendStatus(row.status)}">${formatTrendStatus(row.status)}</span>${marker} <span class="expand-indicator" aria-hidden="true">⌄</span></span></span>
+          <span class="quote-identity"><span class="quote-name"><span class="quote-rank">${formatValue(row.rank,'rank')}</span>${escapeHtml(row.index_name || '')}</span><span class="quote-code">${escapeHtml(row.index_code || '')} · ${formatTrendStatus(row.status)}${marker} <span class="expand-indicator" aria-hidden="true">⌄</span></span></span>
           <span class="quote-number ${color('price_change_pct')}" aria-label="涨幅 ${formatValue(row.price_change_pct,'price_change_pct')}">${formatValue(row.price_change_pct,'price_change_pct')}</span>
           <span class="quote-number metric-trend ${color('deviation_rate')}" aria-label="偏离率 ${formatValue(deviation,'deviation_rate')}"><span>${formatValue(deviation,'deviation_rate')}</span><span class="deviation-track" aria-hidden="true"><span class="deviation-bar ${deviation < 0 ? 'negative' : 'positive'}" style="width:${barWidth}%"></span></span></span>
           <span class="quote-number metric-volume" aria-label="量比 ${formatValue(row.volume_ratio,'volume_ratio')}">${formatValue(row.volume_ratio,'volume_ratio')}</span>
@@ -130,14 +134,24 @@
       if (localStorage.getItem('fishbowl.mobileView') === 'table') setMobileView('table');
     } catch (_) { /* Private browsing can disable storage. */ }
 
+    function syncRefreshButton(data) {
+      const generated = Date.parse(String(data?.update_time || '').replace(' ', 'T') + '+08:00');
+      const rows = data?.results || [];
+      const usable = rows.some(row => row.current_price != null);
+      const lagging = rows.some(row => ['lagging', 'cache_stale', 'missing'].includes(row.data_quality));
+      const outdated = !Number.isFinite(generated) || Date.now() - generated > 86400000;
+      document.getElementById('refreshBtn').hidden = Boolean(usable && !outdated && !lagging);
+    }
+
     async function displayData(data) {
+      syncRefreshButton(data);
       if (!data) { statusEl.textContent = '未找到数据文件'; return; }
       updateTimeEl.textContent = `报告日期：${data.report_date || '旧版数据，需刷新'} · 更新：${data.update_time || '未知'}`;
       document.getElementById('metricNotes').textContent = data.metric_notes || '旧版结果尚无量比和排名变化，请获取最新趋势。';
       const columns = [['rank','排名'],['index_code','代码'],['index_name','名称'],['status','鱼盆状态'],
         ['price_change_pct','涨幅%'],['current_price','现价'],['threshold','20日均线'],
         ['deviation_rate','偏离率'],['volume_ratio','量比'],['status_change_time','状态转换时间'],
-        ['interval_change_pct','区间涨跌幅'],['rank_change','排名变化']];
+        ['interval_change_pct','区间涨跌幅'],['rank_change','排名变化'],['trade_date','行情日期'],['collected_at','采集时间（北京）'],['expected_at','计划采集（北京）'],['quote_as_of','行情时间（北京）'],['close_status','收盘状态'],['data_quality','数据质量']];
       const groupNames = {market:'鱼盆趋势模型',sector:'板块轮动',additional:'自选观察'};
       const qualityNames = {fresh:'接口数据',cache_fresh:'缓存',cache_stale:'过期缓存',lagging:'行情滞后',missing:'缺失'};
       const rows = data.results || [];
@@ -160,7 +174,8 @@
               if (key === 'deviation_rate') css += ' model-deviation';
             }
             const identity = key === 'index_name' ? `<span class="mobile-identity">#${formatValue(row.rank,'rank')} · ${escapeHtml(row.index_code || '')}</span>` : '';
-            const value = key === 'status' ? formatTrendStatus(row.status) : formatValue(row[key],key);
+            const value = key === 'status' ? formatTrendStatus(row.status) :
+              key === 'data_quality' ? escapeHtml(qualityNames[row.data_quality] || '未标注') : formatValue(row[key],key);
             return `<td class="${css}">${value}${identity}</td>`;
           }).join('');
           return `<tr class="${row.is_status_change ? 'model-changed' : ''} ${row.status === 'MISSING' ? 'model-missing' : ''}" title="${escapeHtml(title)}">${cells}</tr>`;
@@ -175,18 +190,31 @@
     }
 
     // 加载历史数据（不重新计算）
+    let readingLatest = false;
     async function loadLatest() {
+      const button = document.getElementById('refreshBtn');
+      if (readingLatest || button.disabled || document.hidden) return;
+      readingLatest = true;
       try {
-        const res = await fetch('/api/latest');
-        const j = await res.json();
-        if(j.ok && j.data) {
-          // 保存初始更新时间
-          window.initialUpdateTime = j.data.update_time;
-          await displayData(j.data);
-          statusEl.textContent = '最后更新: ' + (j.data.update_time || '');
+        const res = await fetch('/api/latest', {cache: 'no-store'});
+        const result = await res.json();
+        if (button.disabled) return;
+        if (!res.ok || !result.ok || !result.data) throw new Error('报告暂不可用');
+        const data = result.data;
+        // Keep the expanded mobile card and scroll position when the snapshot is unchanged.
+        if (!data.update_time || data.update_time !== tablesEl.dataset.lastRendered) {
+          await displayData(data);
+          tablesEl.dataset.lastRendered = data.update_time || '';
         }
-      } catch(err) {
-        statusEl.textContent = '加载历史数据失败: ' + err;
+        syncRefreshButton(data);
+        statusEl.textContent = button.hidden ? '' : '存在缺失或滞后的行情，或报告更新时间较早，可手动刷新。';
+      } catch (err) {
+        if (!button.disabled) {
+          button.hidden = false;
+          statusEl.textContent = '无法读取最新报告，可手动刷新。';
+        }
+      } finally {
+        readingLatest = false;
       }
     }
 
@@ -218,9 +246,9 @@
         }
 
         // 计算触发或已有任务在跑：轮询状态接口，直到任务结束再拉新数据
-        if(j.triggered_run || j.message === 'main_trend.py is already running') {
+        if(j.triggered_run || j.message === 'market_scheduler.py is already running') {
           let retries = 0;
-          const maxRetries = 40; // 最多等待40次，每次3秒 = 2分钟
+          const maxRetries = 205;
           
           while(retries < maxRetries) {
             await new Promise(resolve => setTimeout(resolve, 3000)); // 等待3秒
@@ -232,7 +260,9 @@
               const pollData = await pollRes.json();
               if(pollData.ok && pollData.data) {
                 await displayData(pollData.data);
-                if(pollData.data.update_time !== currentUpdateTime) {
+                if(statusData.last_error) {
+                  statusEl.textContent = statusData.last_error;
+                } else if(pollData.data.update_time !== currentUpdateTime) {
                   statusEl.textContent = '✓ 计算完成，数据已更新';
                 } else {
                   statusEl.textContent = statusData.last_error
@@ -278,6 +308,8 @@
 
     // 页面加载时，只显示历史数据
     loadLatest();
+    setInterval(loadLatest, 60000);
+    document.addEventListener('visibilitychange', loadLatest);
   </script>
 </body>
 </html>

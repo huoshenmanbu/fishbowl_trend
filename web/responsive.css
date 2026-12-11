@@ -6,7 +6,7 @@
   --blue: #086bac;
   --up: #ad2636;
   --down: #176d4a;
-  --changed: #fff3b0;
+  --changed: #fff8e5;
 }
 * { box-sizing: border-box; }
 html { scroll-padding-top: 132px; }
@@ -36,10 +36,19 @@ button, select { font: inherit; cursor: pointer; touch-action: manipulation; }
 .model-table td { background: white; }
 .model-table tr:last-child td { border-bottom: 0; }
 .model-table .model-name { color: #126d83; text-align: left; font-weight: 600; }
+.model-table :is(th, td):nth-child(2),
+.model-table :is(th, td):nth-child(3) { text-align: left; }
+.model-table :is(th, td):first-child,
+.model-table :is(th, td):nth-child(4) { text-align: center; }
+.trend-badge { display: inline-block; min-width: 3.4em; padding: 2px 8px; border: 1px solid; border-radius: 5px; font-size: 12px; font-weight: 750; letter-spacing: .04em; line-height: 1.5; text-align: center; }
+.trend-yes { color: #8f2035; background: #ffe5e9; border-color: #e9a4b2; }
+.trend-no { color: #0e5945; background: #def3e9; border-color: #91c7b2; }
+.trend-missing { color: #4c5868; background: #edf0f4; border-color: #c0c9d2; }
+.controls:has(.btn[hidden]) { margin: 0; }
 .model-up { color: var(--up); }
 .model-down { color: var(--down); }
-.model-deviation.model-up { background: #f8d5dd; }
-.model-deviation.model-down { background: #d6e9b5; }
+.model-deviation.model-up { background: #fff1f2; }
+.model-deviation.model-down { background: #e8f5ed; }
 .model-changed td { background: var(--changed); }
 .model-missing td { color: var(--muted); background: #f2f4f7; }
 .source-details { margin-top: 12px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -66,7 +75,7 @@ button, select { font: inherit; cursor: pointer; touch-action: manipulation; }
   #mobileViewSelect { min-height: 44px; max-width: 112px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--ink); font-size: 16px; }
   .view-switch { display: flex; gap: 4px; padding: 4px; margin-top: 8px; background: #eef2f6; border-radius: 8px; }
   .view-switch button { flex: 1; min-height: 44px; padding: 8px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; }
-  .view-switch button[aria-pressed="true"] { background: white; color: var(--blue); font-weight: 700; box-shadow: 0 1px 4px #14283c18; }
+  .view-switch button[aria-pressed="true"] { background: #11466b; color: white; font-weight: 700; box-shadow: 0 1px 4px #14283c18; }
   .model-group { display: none; margin: 12px 0 24px; }
   .model-group.mobile-active { display: block; }
   .model-group h2 { font-size: 16px; margin-bottom: 4px; }
@@ -80,14 +89,14 @@ button, select { font: inherit; cursor: pointer; touch-action: manipulation; }
   .quote-head { padding: 8px; color: var(--muted); font-size: 12px; background: #eef2f6; border-bottom: 1px solid var(--line); }
   .quote-head span:not(:first-child) { text-align: right; }
   .quote-card { border-bottom: 1px solid var(--line); margin: 0; overflow: hidden; background: white; }
-  .quote-card.changed .quote-summary { background: #fff7cd; }
+  .quote-card.changed .quote-summary { background: var(--changed); box-shadow: inset 3px 0 #aa6800; }
   .quote-summary { position: relative; list-style: none; padding: 8px; min-height: 56px; cursor: pointer; }
   .quote-summary::-webkit-details-marker { display: none; }
   .quote-summary::marker { content: ''; }
   .quote-identity { min-width: 0; }
   .quote-name { display: block; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
   .quote-rank { display: inline-block; margin-right: 6px; color: var(--muted); font-size: 12px; font-weight: 400; }
-  .quote-code { display: block; margin-top: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .quote-code { display: block; margin-top: 4px; color: #42546a; font-size: 12px; overflow-wrap: anywhere; }
   .quote-number { text-align: right; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .deviation-track { display: block; position: relative; height: 7px; margin-top: 4px; background: #e9eef4; }
   .deviation-track::after { content: ''; position: absolute; top: -2px; bottom: -2px; left: 50%; width: 1px; background: #788697; }

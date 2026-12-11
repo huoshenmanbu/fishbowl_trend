@@ -51,6 +51,16 @@ const GUNICORN_THREADS = process.env.GUNICORN_THREADS || '4';
 module.exports = {
   apps: [
     {
+      name: 'fishbowl_collector',
+      cwd: ROOT,
+      script: PYTHON,
+      args: '-u market_scheduler.py',
+      interpreter: 'none',
+      instances: 1,
+      restart_delay: 10000,
+      env: { TZ: 'Asia/Shanghai' },
+    },
+    {
       name: 'fishbowl_trend',
       cwd: path.join(ROOT, 'web'),
       script: PYTHON,

@@ -82,10 +82,6 @@
     }
   ],
   "ma_period": 20,
-  "update_schedule": {
-    "weekday": "Monday-Friday",
-    "time": "21:30"
-  },
   "notification": {
     "wechat_enabled": true,
     "email_enabled": false
