@@ -61,7 +61,6 @@
     // 显示数据的函数
     function formatValue(value, key) {
       if (value == null || value === '' || (typeof value === 'number' && !Number.isFinite(value))) return '—';
-      if (key === 'expected_at' || key === 'quote_as_of') return escapeHtml(String(value).slice(0, 19).replace('T', ' '));
       if (typeof value !== 'number') return escapeHtml(String(value));
       if (key === 'rank') return String(value);
       if (key === 'rank_change') return value > 0 ? '+' + value : String(value);
@@ -69,16 +68,23 @@
       return value.toFixed(2);
     }
 
+    function metricColor(value, threshold) {
+      if (!Number.isFinite(value) || value === threshold) return '';
+      return value > threshold ? 'model-up' : 'model-down';
+    }
+
     function renderMobileQuote(row, qualityNames, scale) {
       const color = key => row[key] == null ? '' : (row[key] >= 0 ? 'model-up' : 'model-down');
       const fields = [['current_price','现价'],['threshold','20日均线'],['deviation_rate','偏离率'],['volume_ratio','量比'],
         ['rank_change','排名变化'],['status_change_time','状态转换时间'],['interval_change_pct','区间涨跌幅'],
-        ['trade_date','行情日期'],['collected_at','采集时间（北京）'],['expected_at','计划采集（北京）'],['quote_as_of','行情时间（北京）'],['rank_reference_date','排名对比日期'],['status','鱼盆状态'],['close_status','收盘状态'],
-        ['ma5_ma10_signal','MA5 / MA10'],['source','数据来源'],['data_quality','数据质量']];
+        ['trade_date','行情日期'],['collected_at','采集时间（北京）'],['rank_reference_date','排名对比日期'],['status','鱼盆状态'],
+        ['ma5_ma10_signal','MA5 / MA10'],['source','数据来源']];
       const values = fields.map(([key, label]) => {
-        const value = key === 'data_quality' ? (qualityNames[row[key]] || '未标注') :
-          key === 'status' && row[key] === 'MISSING' ? '缺失' : row[key];
-        return `<div><dt>${label}</dt><dd class="${key === 'interval_change_pct' ? color(key) : ''}">${formatValue(value, key)}</dd></div>`;
+        const value = key === 'status' && row[key] === 'MISSING' ? '缺失' : row[key];
+        const css = key === 'volume_ratio' ? metricColor(value, 1) :
+          key === 'rank_change' ? metricColor(value, 0) :
+          key === 'interval_change_pct' ? color(key) : '';
+        return `<div><dt>${label}</dt><dd class="${css}">${formatValue(value, key)}</dd></div>`;
       }).join('');
       const note = [row.error_reason, row.history_note].filter(Boolean).join(' · ');
       const stale = ['lagging', 'cache_stale'].includes(row.data_quality);
@@ -91,8 +97,8 @@
           <span class="quote-identity"><span class="quote-name"><span class="quote-rank">${formatValue(row.rank,'rank')}</span>${escapeHtml(row.index_name || '')}</span><span class="quote-code">${escapeHtml(row.index_code || '')} · ${formatTrendStatus(row.status)}${marker} <span class="expand-indicator" aria-hidden="true">⌄</span></span></span>
           <span class="quote-number ${color('price_change_pct')}" aria-label="涨幅 ${formatValue(row.price_change_pct,'price_change_pct')}">${formatValue(row.price_change_pct,'price_change_pct')}</span>
           <span class="quote-number metric-trend ${color('deviation_rate')}" aria-label="偏离率 ${formatValue(deviation,'deviation_rate')}"><span>${formatValue(deviation,'deviation_rate')}</span><span class="deviation-track" aria-hidden="true"><span class="deviation-bar ${deviation < 0 ? 'negative' : 'positive'}" style="width:${barWidth}%"></span></span></span>
-          <span class="quote-number metric-volume" aria-label="量比 ${formatValue(row.volume_ratio,'volume_ratio')}">${formatValue(row.volume_ratio,'volume_ratio')}</span>
-          <span class="quote-number metric-rank ${row.rank_change === 0 ? 'muted' : color('rank_change')}" aria-label="排名变化 ${rankText}">${rankText}</span>
+          <span class="quote-number metric-volume ${metricColor(row.volume_ratio, 1)}" aria-label="量比 ${formatValue(row.volume_ratio,'volume_ratio')}">${formatValue(row.volume_ratio,'volume_ratio')}</span>
+          <span class="quote-number metric-rank ${metricColor(row.rank_change, 0)}" aria-label="排名变化 ${rankText}">${rankText}</span>
         </summary><dl class="quote-details">${values}</dl>${note ? `<p class="quote-warning">${escapeHtml(note)}</p>` : ''}</details>`;
     }
 
@@ -151,7 +157,7 @@
       const columns = [['rank','排名'],['index_code','代码'],['index_name','名称'],['status','鱼盆状态'],
         ['price_change_pct','涨幅%'],['current_price','现价'],['threshold','20日均线'],
         ['deviation_rate','偏离率'],['volume_ratio','量比'],['status_change_time','状态转换时间'],
-        ['interval_change_pct','区间涨跌幅'],['rank_change','排名变化'],['trade_date','行情日期'],['collected_at','采集时间（北京）'],['expected_at','计划采集（北京）'],['quote_as_of','行情时间（北京）'],['close_status','收盘状态'],['data_quality','数据质量']];
+        ['interval_change_pct','区间涨跌幅'],['rank_change','排名变化'],['trade_date','行情日期'],['collected_at','采集时间（北京）']];
       const groupNames = {market:'鱼盆趋势模型',sector:'板块轮动',additional:'自选观察'};
       const qualityNames = {fresh:'接口数据',cache_fresh:'缓存',cache_stale:'过期缓存',lagging:'行情滞后',missing:'缺失'};
       const rows = data.results || [];
@@ -173,9 +179,11 @@
               css += row[key] >= 0 ? ' model-up' : ' model-down';
               if (key === 'deviation_rate') css += ' model-deviation';
             }
+            if (key === 'volume_ratio' || key === 'rank_change') {
+              css += ' ' + metricColor(row[key], key === 'volume_ratio' ? 1 : 0);
+            }
             const identity = key === 'index_name' ? `<span class="mobile-identity">#${formatValue(row.rank,'rank')} · ${escapeHtml(row.index_code || '')}</span>` : '';
-            const value = key === 'status' ? formatTrendStatus(row.status) :
-              key === 'data_quality' ? escapeHtml(qualityNames[row.data_quality] || '未标注') : formatValue(row[key],key);
+            const value = key === 'status' ? formatTrendStatus(row.status) : formatValue(row[key],key);
             return `<td class="${css}">${value}${identity}</td>`;
           }).join('');
           return `<tr class="${row.is_status_change ? 'model-changed' : ''} ${row.status === 'MISSING' ? 'model-missing' : ''}" title="${escapeHtml(title)}">${cells}</tr>`;
