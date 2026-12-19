@@ -3,22 +3,21 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="color-scheme" content="light only" />
+  <meta name="color-scheme" content="light dark" />
   <title>鱼盆趋势 — 趋势结果</title>
-  <link rel="stylesheet" href="/responsive.css?v=20261210-1" />
+  <link rel="stylesheet" href="/responsive.css?v=20261214-2" />
 </head>
 <body>
-  <div class="card">
-    <h1>
-      <span class="title-text">鱼盆趋势模型 v2.0</span>
-      <span class="muted" id="update-time"></span>
-    </h1>
-    <div class="meta">数据仅供市场风格趋势分析，不提供投资建议</div>
-
-    <div class="controls">
-      <button hidden id="refreshBtn" class="btn">获取最新趋势 <span id="loadingIcon" class="loader" style="display:none"></span></button>
-      <div id="status" class="small muted" role="status"> </div>
+  <header class="mast">
+    <div class="frame mast-inner">
+      <h1><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>鱼盆趋势模型</h1>
+      <span id="update-time"></span>
+      <button type="button" id="theme" aria-label="切换深色模式" title="切换深色模式"></button>
     </div>
+  </header>
+  <main class="frame">
+    <div id="overview" hidden></div>
+    <div id="status" class="small muted" role="status"></div>
 
     <div class="mobile-tools">
       <div class="mobile-navigation">
@@ -28,19 +27,69 @@
         </select>
       </div>
       <div id="metricSwitch" class="view-switch" role="group" aria-label="排行榜指标">
-        <button type="button" data-metric="trend" aria-pressed="true">趋势</button>
-        <button type="button" data-metric="volume" aria-pressed="false">量能</button>
+        <button type="button" data-metric="trend" aria-pressed="true">偏离率</button>
+        <button type="button" data-metric="volume" aria-pressed="false">量比</button>
         <button type="button" data-metric="rank" aria-pressed="false">排名变化</button>
       </div>
     </div>
     <div id="resultTables" data-mobile-view="cards" data-metric="trend"></div>
-    <p class="note" id="metricNotes"></p>
-  </div>
+    <footer><p id="metricNotes"></p>数据仅供市场风格趋势分析，不提供投资建议</footer>
+  </main>
 
   <script>
     const statusEl = document.getElementById('status');
     const tablesEl = document.getElementById('resultTables');
     const updateTimeEl = document.getElementById('update-time');
+
+    const themeButton = document.getElementById('theme');
+    function setTheme(dark) {
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      themeButton.title = dark ? '切换浅色模式' : '切换深色模式';
+      themeButton.setAttribute('aria-label', themeButton.title);
+      themeButton.textContent = dark ? '☀' : '☾';
+    }
+    try { setTheme(localStorage.getItem('fishbowl.theme') === 'dark'); }
+    catch { setTheme(false); }
+    themeButton.addEventListener('click', () => {
+      setTheme(document.documentElement.dataset.theme !== 'dark');
+      try { localStorage.setItem('fishbowl.theme', document.documentElement.dataset.theme); }
+      catch { /* Theme still works without storage. */ }
+    });
+
+    const groupLabels = {market:'全球市场', sector:'板块轮动', additional:'自选观察'};
+    let reportRows = [];
+    function renderOverview(group) {
+      const rows = reportRows.filter(row => (row.group || 'market') === group);
+      const overview = document.getElementById('overview');
+      const valid = rows.filter(row => row.current_price != null && ['YES', 'NO'].includes(row.status));
+      overview.hidden = !valid.length;
+      if (!valid.length) return;
+      const yes = valid.filter(row => row.status === 'YES').length;
+      const percent = yes / valid.length * 100;
+      const signals = !valid.some(row => row.is_status_change)
+        ? '<span class="muted">本组暂无状态变化</span>'
+        : ['YES', 'NO'].map(status => {
+        const names = valid.filter(row => row.status === status && row.is_status_change)
+          .map(row => row.index_name).join('、');
+        return `<div class="signal"><span class="model-${status === 'YES' ? 'up' : 'down'}">新转 ${status}</span><strong>${escapeHtml(names || '暂无')}</strong></div>`;
+      }).join('');
+      const changes = valid.filter(row => Number.isFinite(row.deviation_rate))
+        .sort((a,b) => b.deviation_rate - a.deviation_rate);
+      const max = Math.max(0.01, ...changes.map(row => Math.abs(row.deviation_rate)));
+      const bars = changes.map(row => {
+        const value = row.deviation_rate;
+        return `<i class="${value >= 0 ? 'positive' : 'negative'}" style="height:${Math.abs(value) / max * 49}%" title="${escapeHtml(row.index_name)} ${value}%"></i>`;
+      }).join('');
+      overview.innerHTML = `
+        <section class="breadth">
+          <div class="ring" style="--share:${percent}%"><strong>${Math.round(percent)}%</strong></div>
+          <div><h2>${escapeHtml(groupLabels[group] || group)} · YES 占比</h2><div class="counts"><span class="model-up">YES <b>${yes}</b></span><span class="model-down">NO <b>${valid.length - yes}</b></span></div></div>
+        </section>
+        <section class="signals">${signals}</section>
+        <section class="distribution"><h2>偏离率分布 <small>组内由高到低</small></h2>
+          <div class="bars">${bars || '暂无数据'}</div>
+        </section>`;
+    }
 
     /** 插入 innerHTML 前转义文本，防止异常 JSON 中的 &lt; 等破坏页面 */
     function escapeHtml(s) {
@@ -73,7 +122,7 @@
       return value > threshold ? 'model-up' : 'model-down';
     }
 
-    function renderMobileQuote(row, qualityNames, scale) {
+    function renderMobileQuote(row, scale) {
       const color = key => row[key] == null ? '' : (row[key] >= 0 ? 'model-up' : 'model-down');
       const fields = [['current_price','现价'],['threshold','20日均线'],['deviation_rate','偏离率'],['volume_ratio','量比'],
         ['rank_change','排名变化'],['status_change_time','状态转换时间'],['interval_change_pct','区间涨跌幅'],
@@ -109,8 +158,9 @@
       document.getElementById('metricSwitch').hidden = mode === 'table';
       try { localStorage.setItem('fishbowl.mobileView', mode); } catch (_) { /* Storage is optional. */ }
     }
-    function selectMobileGroup(group) {
+    function selectGroup(group) {
       tablesEl.dataset.activeGroup = group;
+      renderOverview(group);
       document.querySelectorAll('.model-group').forEach(section => {
         section.classList.toggle('mobile-active', section.dataset.group === group);
       });
@@ -121,7 +171,7 @@
     document.getElementById('groupLinks').addEventListener('click', event => {
       const button = event.target.closest('[data-group-button]');
       if (button) {
-        selectMobileGroup(button.dataset.groupButton);
+        selectGroup(button.dataset.groupButton);
         const section = document.querySelector('.model-group.mobile-active');
         if (section && section.getBoundingClientRect().top < document.querySelector('.mobile-tools').getBoundingClientRect().bottom) {
           section.scrollIntoView({block: 'start'});
@@ -140,36 +190,43 @@
       if (localStorage.getItem('fishbowl.mobileView') === 'table') setMobileView('table');
     } catch (_) { /* Private browsing can disable storage. */ }
 
-    function syncRefreshButton(data) {
-      const generated = Date.parse(String(data?.update_time || '').replace(' ', 'T') + '+08:00');
-      const rows = data?.results || [];
-      const usable = rows.some(row => row.current_price != null);
-      const lagging = rows.some(row => ['lagging', 'cache_stale', 'missing'].includes(row.data_quality));
-      const outdated = !Number.isFinite(generated) || Date.now() - generated > 86400000;
-      document.getElementById('refreshBtn').hidden = Boolean(usable && !outdated && !lagging);
+    function syncReportState(data) {
+      const rows = data.results || [];
+      const stamp = data.update_time || '';
+      const generated = Date.parse(stamp.replace(' ', 'T') + '+08:00');
+      const historical = !Number.isFinite(generated) || Date.now() - generated > 86400000;
+      const date = data.report_date || stamp.slice(0, 10);
+      const time = stamp.startsWith(date + ' ') ? stamp.slice(11, 16) : stamp;
+      const issues = rows.filter(row => row.current_price == null || ['lagging','cache_stale','missing'].includes(row.data_quality)).length;
+      updateTimeEl.classList.toggle('historical', historical || issues > 0);
+      updateTimeEl.textContent = [
+        date ? (historical ? '历史报告 ' : '报告 ') + date : '',
+        time ? '更新于 ' + time + '（北京）' : '更新时间未知',
+        issues ? issues + ' 项行情缺失或滞后' : ''
+      ].filter(Boolean).join(' · ');
     }
 
     async function displayData(data) {
-      syncRefreshButton(data);
-      if (!data) { statusEl.textContent = '未找到数据文件'; return; }
-      updateTimeEl.textContent = `报告日期：${data.report_date || '旧版数据，需刷新'} · 更新：${data.update_time || '未知'}`;
-      document.getElementById('metricNotes').textContent = data.metric_notes || '旧版结果尚无量比和排名变化，请获取最新趋势。';
-      const columns = [['rank','排名'],['index_code','代码'],['index_name','名称'],['status','鱼盆状态'],
-        ['price_change_pct','涨幅%'],['current_price','现价'],['threshold','20日均线'],
+      syncReportState(data);
+      tablesEl.dataset.lastRendered = data.update_time || '';
+      document.getElementById('metricNotes').textContent = data.metric_notes || '旧版结果尚无量比和排名变化。';
+      const columns = [['rank','排名'],['index_name','名称'],['status','鱼盆状态'],
+        ['price_change_pct','涨跌幅'],['current_price','现价'],['threshold','20日均线'],
         ['deviation_rate','偏离率'],['volume_ratio','量比'],['status_change_time','状态转换时间'],
         ['interval_change_pct','区间涨跌幅'],['rank_change','排名变化'],['trade_date','行情日期'],['collected_at','采集时间（北京）']];
       const groupNames = {market:'鱼盆趋势模型',sector:'板块轮动',additional:'自选观察'};
       const qualityNames = {fresh:'接口数据',cache_fresh:'缓存',cache_stale:'过期缓存',lagging:'行情滞后',missing:'缺失'};
       const rows = data.results || [];
+      reportRows = rows;
       const groups = [...new Set(rows.map(row => row.group || 'market'))];
       document.getElementById('groupLinks').innerHTML = groups.map((group, index) =>
-        `<button type="button" data-group-button="${escapeHtml(group)}" aria-pressed="false" aria-controls="model-group-${index}">${escapeHtml({market:'市场',sector:'板块',additional:'自选'}[group] || group)}</button>`).join('');
+        `<button type="button" data-group-button="${escapeHtml(group)}" aria-pressed="false" aria-controls="model-group-${index}">${escapeHtml(groupLabels[group] || group)}</button>`).join('');
       const scale = Math.max(1, Math.ceil(Math.max(0, ...rows.map(row => Number.isFinite(row.deviation_rate) ? Math.abs(row.deviation_rate) : 0))));
       tablesEl.innerHTML = groups.map((group, index) => {
         const members = rows.filter(row => (row.group || 'market') === group)
           .sort((a,b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
         const valid = members.filter(row => row.current_price != null).length;
-        const heading = `<h2>${escapeHtml(groupNames[group] || group)} <small>${valid}/${members.length} 项有数据</small></h2>`;
+        const heading = `<div class="table-caption">有效标的 ${valid} / ${members.length}<span>按偏离率降序</span></div>`;
         const header = columns.map(([key,label]) => `<th scope="col">${label}</th>`).join('');
         const body = members.map(row => {
           const title = row.error_reason || row.history_note || '';
@@ -182,137 +239,54 @@
             if (key === 'volume_ratio' || key === 'rank_change') {
               css += ' ' + metricColor(row[key], key === 'volume_ratio' ? 1 : 0);
             }
-            const identity = key === 'index_name' ? `<span class="mobile-identity">#${formatValue(row.rank,'rank')} · ${escapeHtml(row.index_code || '')}</span>` : '';
-            const value = key === 'status' ? formatTrendStatus(row.status) : formatValue(row[key],key);
+            const identity = key === 'index_name' ? `<span class="ticker">${escapeHtml(row.index_code || '')}</span>` : '';
+            let value = key === 'status' ? formatTrendStatus(row.status) : formatValue(row[key],key);
+            if (key === 'rank_change' && row[key] != null) {
+              value = row[key] === 0 ? '持平' : (row[key] > 0 ? '↑ ' : '↓ ') + Math.abs(row[key]);
+            }
+            if (key === 'index_name' && (row.is_stale || ['lagging','cache_stale'].includes(row.data_quality))) {
+              value += '<small class="stale">滞后</small>';
+            }
             return `<td class="${css}">${value}${identity}</td>`;
           }).join('');
           return `<tr class="${row.is_status_change ? 'model-changed' : ''} ${row.status === 'MISSING' ? 'model-missing' : ''}" title="${escapeHtml(title)}">${cells}</tr>`;
         }).join('');
         const detail = members.map(row => `<li><strong>${escapeHtml(row.index_name)}</strong>：${escapeHtml(qualityNames[row.data_quality] || '未标注')} · ${escapeHtml(row.source || '来源未知')} · 状态 ${escapeHtml(row.status || '未知')} · MA5/MA10 ${escapeHtml(row.ma5_ma10_signal || '—')}${row.error_reason ? ' · ' + escapeHtml(row.error_reason) : ''}${row.history_note ? ' · ' + escapeHtml(row.history_note) : ''}</li>`).join('');
         const partial = valid < members.length ? '<p class="model-warning">部分标的缺失，当前排名仅覆盖有效标的，本组排名变化暂不计算。</p>' : '';
-        const cards = members.map(row => renderMobileQuote(row, qualityNames, scale)).join('');
-        return `<section class="model-group" data-group="${escapeHtml(group)}" id="model-group-${index}">${heading}${partial}<p class="mobile-hint">按偏离率降序 · 黄底为当日转换 · 点名称看详情<br><span class="metric-trend">横条：−${scale}% ← 0 → +${scale}%</span><span class="metric-volume">量比＝当日量 ÷ 前5日均量，盘中未折算</span><span class="metric-rank">↑ 上升 / ↓ 下降，比较前一报告交易日</span></p><div class="mobile-cards"><div class="quote-head" aria-hidden="true"><span>排名 / 名称</span><span>涨幅</span><span class="metric-trend">偏离率</span><span class="metric-volume">量比</span><span class="metric-rank">排名变化</span></div>${cards}</div><p class="table-hint">左右滑动查看全部数据，名称列固定显示</p><div class="table-container" tabindex="0" role="region" aria-label="${escapeHtml(groupNames[group] || group)}数据表，可横向滚动"><table class="model-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div><details class="source-details"><summary>数据来源、质量与鱼盆状态 · 排名对比日期 ${escapeHtml(members[0]?.rank_reference_date || '未知')}</summary><ul>${detail}</ul></details></section>`;
+        const cards = members.map(row => renderMobileQuote(row, scale)).join('');
+        return `<section class="model-group" data-group="${escapeHtml(group)}" id="model-group-${index}">${heading}${partial}<p class="mobile-hint"><span class="metric-trend">横条：−${scale}% ← 0 → +${scale}%</span><span class="metric-volume">量比＝当日量 ÷ 前5日均量，盘中未折算</span><span class="metric-rank">↑ 上升 / ↓ 下降，比较前一报告交易日</span></p><div class="mobile-cards"><div class="quote-head" aria-hidden="true"><span>排名 / 名称</span><span>涨幅</span><span class="metric-trend">偏离率</span><span class="metric-volume">量比</span><span class="metric-rank">排名变化</span></div>${cards}</div><p class="table-hint">左右滑动查看全部数据，名称列固定显示</p><div class="table-container" tabindex="0" role="region" aria-label="${escapeHtml(groupNames[group] || group)}数据表，可横向滚动"><table class="model-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div><details class="source-details"><summary>数据来源、质量与鱼盆状态 · 排名对比日期 ${escapeHtml(members[0]?.rank_reference_date || '未知')}</summary><ul>${detail}</ul></details></section>`;
       }).join('');
-      selectMobileGroup(groups.includes(tablesEl.dataset.activeGroup) ? tablesEl.dataset.activeGroup : groups[0]);
-      if (!rows.length) tablesEl.innerHTML = '<p class="model-warning">暂无标的数据，请获取最新趋势。</p>';
+      selectGroup(groups.includes(tablesEl.dataset.activeGroup) ? tablesEl.dataset.activeGroup : groups[0]);
+      if (!rows.length) tablesEl.innerHTML = '<p class="model-warning">暂无标的数据，等待定时更新。</p>';
     }
 
     // 加载历史数据（不重新计算）
     let readingLatest = false;
     async function loadLatest() {
-      const button = document.getElementById('refreshBtn');
-      if (readingLatest || button.disabled || document.hidden) return;
+      if (readingLatest || document.hidden) return;
       readingLatest = true;
       try {
         const res = await fetch('/api/latest', {cache: 'no-store'});
         const result = await res.json();
-        if (button.disabled) return;
+        if (res.status === 404 && !reportRows.length) {
+          statusEl.textContent = '暂无报告，等待定时更新。';
+          return;
+        }
         if (!res.ok || !result.ok || !result.data) throw new Error('报告暂不可用');
         const data = result.data;
         // Keep the expanded mobile card and scroll position when the snapshot is unchanged.
         if (!data.update_time || data.update_time !== tablesEl.dataset.lastRendered) {
           await displayData(data);
-          tablesEl.dataset.lastRendered = data.update_time || '';
+        } else {
+          syncReportState(data);
         }
-        syncRefreshButton(data);
-        statusEl.textContent = button.hidden ? '' : '存在缺失或滞后的行情，或报告更新时间较早，可手动刷新。';
+        statusEl.textContent = '';
       } catch (err) {
-        if (!button.disabled) {
-          button.hidden = false;
-          statusEl.textContent = '无法读取最新报告，可手动刷新。';
-        }
+        statusEl.textContent = reportRows.length ? '暂时无法读取新报告，保留当前数据。' : '暂时无法读取报告，稍后自动重试。';
       } finally {
         readingLatest = false;
       }
     }
-
-    // 获取最新趋势（重新计算）
-    async function loadData(){
-      try {
-        const btn = document.getElementById('refreshBtn');
-        const loadingIcon = document.getElementById('loadingIcon');
-        btn.disabled = true;
-        loadingIcon.style.display = 'inline-block';
-        statusEl.textContent = '正在计算并获取最新趋势...';
-
-        // 记录点击时的当前数据更新时间
-        const currentRes = await fetch('/api/latest');
-        const currentData = await currentRes.json();
-        const currentUpdateTime = currentData.ok && currentData.data ? currentData.data.update_time : null;
-
-        // 开始计算并等待结果
-        const res = await fetch('/api/refresh', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({run: true})
-        });
-        
-        const j = await res.json();
-        if(!j.ok){
-          statusEl.textContent = '错误: ' + (j.error || 'unknown');
-          return;
-        }
-
-        // 计算触发或已有任务在跑：轮询状态接口，直到任务结束再拉新数据
-        if(j.triggered_run || j.message === 'market_scheduler.py is already running') {
-          let retries = 0;
-          const maxRetries = 205;
-          
-          while(retries < maxRetries) {
-            await new Promise(resolve => setTimeout(resolve, 3000)); // 等待3秒
-            const statusRes = await fetch('/api/refresh/status');
-            const statusData = await statusRes.json();
-
-            if(statusData.ok && !statusData.running) {
-              const pollRes = await fetch('/api/latest');
-              const pollData = await pollRes.json();
-              if(pollData.ok && pollData.data) {
-                await displayData(pollData.data);
-                if(statusData.last_error) {
-                  statusEl.textContent = statusData.last_error;
-                } else if(pollData.data.update_time !== currentUpdateTime) {
-                  statusEl.textContent = '✓ 计算完成，数据已更新';
-                } else {
-                  statusEl.textContent = statusData.last_error
-                    ? `计算结束但无新数据: ${statusData.last_error}`
-                    : '计算结束，但数据更新时间未变化';
-                }
-                return;
-              }
-            }
-            retries++;
-            statusEl.textContent = `计算中，请稍候... (${retries}/${maxRetries})`;
-          }
-          
-          // 超时后仍显示最新数据
-          const finalRes = await fetch('/api/latest');
-          const finalData = await finalRes.json();
-          if(finalData.ok && finalData.data) {
-            await displayData(finalData.data);
-            statusEl.textContent = '计算可能仍在进行，已显示当前数据';
-          } else {
-            statusEl.textContent = '计算超时，请稍后再试';
-          }
-          return;
-        }
-
-        // 如果没有触发计算，显示当前数据
-        if(j.data) {
-          await displayData(j.data);
-          statusEl.textContent = '✓ 获取成功';
-        }
-      }catch(err){
-        statusEl.textContent = '加载错误: ' + err;
-      }finally{
-        const btn = document.getElementById('refreshBtn');
-        const loadingIcon = document.getElementById('loadingIcon');
-        btn.disabled = false;
-        loadingIcon.style.display = 'none';
-      }
-    }
-
-    // 绑定按钮点击事件
-    document.getElementById('refreshBtn').addEventListener('click', loadData);
 
     // 页面加载时，只显示历史数据
     loadLatest();

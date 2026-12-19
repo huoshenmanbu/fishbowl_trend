@@ -191,6 +191,20 @@ class RoutingCompletionTests(unittest.TestCase):
 
 
 class WebRefreshRegressionTests(unittest.TestCase):
+    def test_public_dashboard_is_read_only(self):
+        import web.server as server
+        client = server.app.test_client()
+        with patch.object(server, 'refresh_lock') as lock, patch.object(server.threading, 'Thread') as thread:
+            self.assertEqual(client.post('/api/refresh', json={'run': True}).status_code, 403)
+            self.assertEqual(client.get('/api/refresh/status').status_code, 403)
+            lock.assert_not_called()
+            thread.assert_not_called()
+        with client.get('/') as page:
+            html = page.get_data(as_text=True)
+            self.assertIn('/api/latest', html)
+            for marker in ('/api/refresh', 'manualRefresh', 'refreshBtn'):
+                self.assertNotIn(marker, html)
+
     def test_overlapping_report_writers_and_failed_serialization(self):
         import os
         from concurrent.futures import ThreadPoolExecutor
@@ -226,6 +240,7 @@ class WebRefreshRegressionTests(unittest.TestCase):
         import web.server as server
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(server, 'DATA_PATH', Path(directory, 'latest.json')), \
+                patch.dict(server.app.config, ALLOW_MANUAL_REFRESH=True), \
                 patch.dict(os.environ, {'TZ': 'Asia/Shanghai'}), \
                 patch.object(server.threading, 'Thread') as thread, \
                 patch.object(server.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:

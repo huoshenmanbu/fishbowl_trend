@@ -30,6 +30,7 @@ print(f'''
 ''')
 
 app = Flask(__name__, static_folder='.')
+app.config['ALLOW_MANUAL_REFRESH'] = False
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)  # 支持代理服务器
 
 # 生成随机密钥
@@ -121,7 +122,17 @@ def api_latest():
         return jsonify({'ok': False, 'error': error_msg}), 500
 
 
+def manual_refresh_only(view):
+    @wraps(view)
+    def guarded(*args, **kwargs):
+        if not app.config['ALLOW_MANUAL_REFRESH']:
+            return jsonify(ok=False, error='手动更新已关闭'), 403
+        return view(*args, **kwargs)
+    return guarded
+
+
 @app.route('/api/refresh', methods=['POST'])
+@manual_refresh_only
 @rate_limit(max_requests=5, window=60)
 def api_refresh():
     """If JSON payload has {"run":true} run the market collector in the background, then return latest JSON if available."""
@@ -199,6 +210,7 @@ def api_refresh():
 
 
 @app.route('/api/refresh/status')
+@manual_refresh_only
 @rate_limit(max_requests=30, window=60)
 def api_refresh_status():
     with refresh_lock() as idle:

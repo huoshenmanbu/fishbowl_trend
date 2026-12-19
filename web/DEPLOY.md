@@ -117,16 +117,9 @@ sudo journalctl -u fishbowl -f
 - 使用非 root 用户运行服务
 - 考虑添加基本的认证机制
 
-### 3.4 定时任务（可选）
-如果需要定期自动刷新数据，可以设置 cron 任务：
-```bash
-crontab -e
-```
+### 3.4 定时更新
 
-添加类似下面的行：
-```
-*/5 * * * * curl -X POST http://localhost:5000/api/refresh
-```
+PM2 独立运行 `market_scheduler.py`，按市场时间表自动更新报告。公开看板只读取报告，默认禁用手动刷新和刷新状态接口。无需通过 cron 调用网页接口。
 
 ## 4. 常见问题排查
 
