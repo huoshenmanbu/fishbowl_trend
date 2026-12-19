@@ -1,5 +1,47 @@
 # Ubuntu 服务器部署指南 (使用 PM2)
 
+## 现有服务器快速启动与更新
+
+当前鱼盆看板通过 Nginx 的 **8080** 端口访问，代理到 Gunicorn 的 **127.0.0.1:5000**，使用 **1 个 worker**。这台服务器的 8000 端口已被占用。日常操作使用原先运行 PM2 的账号，保留现有 Nginx 配置。
+
+### 仅重启网页
+
+PM2 已保存正确的启动参数时，执行以下命令即可，定时采集进程不会重启。
+
+```bash
+pm2 restart fishbowl_trend
+pm2 status
+```
+
+### 拉取代码并启动或重启全部鱼盆服务
+
+以下命令会同时启动或重启网页服务 `fishbowl_trend` 和定时采集服务 `fishbowl_collector`。如果只需按指定端口启动网页，在 `--update-env` 前加上 `--only fishbowl_trend`。如果拉取代码失败，先处理 Git 提示再继续。
+
+```bash
+cd /root/fishbowl_trend &&
+source .venv/bin/activate &&
+git pull --ff-only &&
+WEB_BIND=127.0.0.1:5000 WEB_WORKERS=1 pm2 startOrRestart ecosystem.config.js --update-env &&
+pm2 status
+```
+
+### 验证并保存
+
+确认两个进程均为 `online`，重启次数没有持续增加。在服务器上分别检查 Gunicorn 和 Nginx。
+
+```bash
+curl -I http://127.0.0.1:5000/
+curl -I http://127.0.0.1:8080/
+```
+
+两次都返回 `200 OK` 后，保存当前 PM2 进程列表。
+
+```bash
+pm2 save
+```
+
+浏览器访问 `http://服务器IP:8080/`。若启动失败，运行 `pm2 logs fishbowl_trend --lines 50` 查看日志。
+
 ## 1. 系统要求
 - Ubuntu Server (推荐 20.04 LTS 或更高版本)
 - Python 3.8+ 
@@ -69,7 +111,9 @@ export FISHBOWL_VENV=/root/fishbowl_trend/venv
 pm2 start ecosystem.config.js
 ```
 
-### 2.5 配置 Nginx（推荐，对外 80）
+### 2.5 新服务器配置 Nginx（示例使用 80 端口）
+
+本节和 2.6 节仅用于新服务器。现有服务器已配置 8080 端口，请保留其他站点的 80 端口配置。
 
 ```bash
 sudo apt install -y nginx

@@ -136,8 +136,7 @@
         return `<div><dt>${label}</dt><dd class="${css}">${formatValue(value, key)}</dd></div>`;
       }).join('');
       const note = [row.error_reason, row.history_note].filter(Boolean).join(' · ');
-      const stale = ['lagging', 'cache_stale'].includes(row.data_quality);
-      const marker = stale ? ' · 行情滞后' : row.is_status_change ? ' · 转换' : row.status === 'MISSING' ? ' · 缺失' : '';
+      const marker = row.is_status_change ? ' · 转换' : row.status === 'MISSING' ? ' · 缺失' : '';
       const deviation = row.deviation_rate;
       const barWidth = Number.isFinite(deviation) ? Math.min(50, Math.abs(deviation) / scale * 50) : 0;
       const rankText = row.rank_change == null ? '—' : row.rank_change > 0 ? `↑ ${row.rank_change}` : row.rank_change < 0 ? `↓ ${Math.abs(row.rank_change)}` : '持平';
@@ -243,9 +242,6 @@
             let value = key === 'status' ? formatTrendStatus(row.status) : formatValue(row[key],key);
             if (key === 'rank_change' && row[key] != null) {
               value = row[key] === 0 ? '持平' : (row[key] > 0 ? '↑ ' : '↓ ') + Math.abs(row[key]);
-            }
-            if (key === 'index_name' && (row.is_stale || ['lagging','cache_stale'].includes(row.data_quality))) {
-              value += '<small class="stale">滞后</small>';
             }
             return `<td class="${css}">${value}${identity}</td>`;
           }).join('');

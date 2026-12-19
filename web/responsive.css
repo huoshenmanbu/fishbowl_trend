@@ -127,8 +127,7 @@ h2 small { float: right; font-size: 12px; font-weight: 400; color: var(--muted);
 .model-changed td { background: var(--changed); }
 .model-changed td:first-child { box-shadow: inset 3px 0 var(--rule); }
 .model-table tbody tr:hover td { background: var(--hover); }
-.model-warning, .stale { color: var(--amber); font-size: 12px; }
-.stale { margin-left: 6px; }
+.model-warning { color: var(--amber); font-size: 12px; }
 .model-warning { margin: 0 16px 12px; }
 .source-details { padding: 0 18px; overflow-wrap: anywhere; }
 .source-details summary { padding: 16px 0; }
