@@ -17,7 +17,8 @@ WEB_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = WEB_DIR.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-from atomic_json import collection_lock, write_json
+from itertools import islice
+from atomic_json import collection_lock, write_json, deviation_history
 
 DATA_PATH = PROJECT_ROOT / 'data' / 'trend_status' / 'latest_trend_result.json'
 
@@ -104,7 +105,11 @@ def api_latest():
             with DATA_PATH.open('r', encoding='utf-8') as f:
                 data = json.load(f)
             
-            # 原始数据中的时间就是北京时间，无需转换
+            if data.get('report_date'):
+                history = deviation_history(DATA_PATH.parent, data['report_date'])
+                # The current report supplies the twentieth point.
+                data['history'] = list(islice(history, 19))[::-1]
+                data['previous'] = data['history'][-1] if data['history'] else None
             
             print(f'[DEBUG] Successfully read data, update_time: {data.get("update_time")}')
             return jsonify({'ok': True, 'data': data})

@@ -7,7 +7,7 @@ import os
 import sys
 import json
 import argparse
-from atomic_json import collection_lock, write_json
+from atomic_json import collection_lock, write_json, write_latest_report
 import logging
 from datetime import datetime
 
@@ -139,7 +139,10 @@ def main():
     filename = f'trend_result_{args.date}.json' if args.date else 'latest_trend_result.json'
     result_file = os.path.join('data/trend_status', filename)
     os.makedirs(os.path.dirname(result_file), exist_ok=True)
-    write_json(result_file, payload)
+    if args.date:
+        write_json(result_file, payload)
+    else:
+        write_latest_report(result_file, payload)
     if args.task == 'analyze':
         # 输出文本报告到控制台
         print("\n" + reporter.generate_text_report(results, title="鱼盆趋势模型v2.0"))

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="color-scheme" content="light dark" />
   <title>鱼盆趋势 — 趋势结果</title>
-  <link rel="stylesheet" href="/responsive.css?v=20261214-2" />
+  <link rel="stylesheet" href="/responsive.css?v=20261225-6" />
 </head>
 <body>
   <header class="mast">
@@ -16,6 +16,10 @@
     </div>
   </header>
   <main class="frame">
+    <nav id="phoneNav" aria-label="手机快捷导航">
+      <a href="#overview">概览</a>
+      <a href="#resultTables">排行</a>
+    </nav>
     <div id="overview" hidden></div>
     <div id="status" class="small muted" role="status"></div>
 
@@ -40,6 +44,16 @@
     const statusEl = document.getElementById('status');
     const tablesEl = document.getElementById('resultTables');
     const updateTimeEl = document.getElementById('update-time');
+    const phone = matchMedia('(max-width: 768px), (max-width: 980px) and (max-height: 540px) and (pointer: coarse)');
+    const phoneNav = document.getElementById('phoneNav');
+    function positionGroups() {
+      const links = document.getElementById('groupLinks');
+      if (phone.matches) phoneNav.prepend(links);
+      else updateTimeEl.before(links);
+      document.body.classList.toggle('phone', phone.matches);
+    }
+    positionGroups();
+    phone.addEventListener('change', positionGroups);
 
     const themeButton = document.getElementById('theme');
     function setTheme(dark) {
@@ -58,10 +72,12 @@
 
     const groupLabels = {market:'全球市场', sector:'板块轮动', additional:'自选观察'};
     let reportRows = [];
+    const histories = new Map();
     function renderOverview(group) {
       const rows = reportRows.filter(row => (row.group || 'market') === group);
       const overview = document.getElementById('overview');
       const valid = rows.filter(row => row.current_price != null && ['YES', 'NO'].includes(row.status));
+      scatterObserver.disconnect();
       overview.hidden = !valid.length;
       if (!valid.length) return;
       const yes = valid.filter(row => row.status === 'YES').length;
@@ -75,21 +91,335 @@
       }).join('');
       const changes = valid.filter(row => Number.isFinite(row.deviation_rate))
         .sort((a,b) => b.deviation_rate - a.deviation_rate);
-      const max = Math.max(0.01, ...changes.map(row => Math.abs(row.deviation_rate)));
-      const bars = changes.map(row => {
-        const value = row.deviation_rate;
-        return `<i class="${value >= 0 ? 'positive' : 'negative'}" style="height:${Math.abs(value) / max * 49}%" title="${escapeHtml(row.index_name)} ${value}%"></i>`;
-      }).join('');
+      const extremes = changes.length ? [changes[0], changes[changes.length - 1]].map((row, i) =>
+        `<div class="signal"><span>${i ? '最低' : '最高'}偏离率</span><strong>${escapeHtml(row.index_name)}</strong>
+         <b class="${metricColor(row.deviation_rate, 0)}">${formatValue(row.deviation_rate,'deviation_rate')}</b></div>`
+      ).join('') : '';
+      const collapsed = overview.querySelector('.strength')?.open === false;
+      const quadClosed = overview.querySelector('.quad-panel')?.open === false;
+      const showList = overview.querySelector('.quad-details')?.open;
+      const coordinates = overview.querySelector('.quadrants')?.classList.contains('coordinates');
+      const zoomed = overview.querySelector('.quadrants')?.classList.contains('zoomed');
+      const history = histories.get(group);
       overview.innerHTML = `
         <section class="breadth">
           <div class="ring" style="--share:${percent}%"><strong>${Math.round(percent)}%</strong></div>
           <div><h2>${escapeHtml(groupLabels[group] || group)} · YES 占比</h2><div class="counts"><span class="model-up">YES <b>${yes}</b></span><span class="model-down">NO <b>${valid.length - yes}</b></span></div></div>
         </section>
         <section class="signals">${signals}</section>
-        <section class="distribution"><h2>偏离率分布 <small>组内由高到低</small></h2>
-          <div class="bars">${bars || '暂无数据'}</div>
-        </section>`;
+        <section class="distribution">${extremes}</section>
+        <div class="overview-charts">
+          ${strengthChart(history)}
+          <details class="quad-panel" ${quadClosed ? '' : 'open'}>
+            <summary>趋势四象限</summary>
+            ${quadrantChart(rows, history)}
+          </details>
+        </div>`;
+      const strength = overview.querySelector('.strength');
+      if (collapsed && strength) strength.open = false;
+      const list = overview.querySelector('.quad-details');
+      if (list && showList) list.open = true;
+      const plot = overview.querySelector('.scatter');
+      if (plot && coordinates) switchQuadrants(plot.closest('.quadrants'), true);
+      if (plot && zoomed) setChartZoom(plot.closest('.quadrants'), true);
+      if (plot) scatterObserver.observe(plot);
     }
+
+    const strengthPeriods = 20;
+    const sparkPeriods = 10;
+
+    function groupHistory(data, group) {
+      const past = data.history || (data.previous ? [data.previous] : []);
+      return [...past, data].slice(-strengthPeriods).map(report => {
+        const rows = report.results.filter(r => (r.group || 'market') === group && Number.isFinite(r.deviation_rate));
+        const valid = rows.filter(r => ['YES','NO'].includes(r.status));
+        return {
+          date: report.report_date,
+          rates: new Map(rows.map(r => [r.index_code, r.deviation_rate])),
+          share: valid.length && valid.length === rows.length
+            ? 100 * valid.filter(r => r.status === 'YES').length / valid.length : null
+        };
+      });
+    }
+
+    // Start a new segment after a missing observation.
+    function trendLine(values, low, high, label, large = false) {
+      const x = i => values.length === 1 ? 50 : i * 100 / (values.length - 1);
+      const y = n => 4 + 92 * (high - n) / (high - low);
+      const path = values.map((v,i) => v == null ? '' :
+        `${values[i-1] == null ? 'M' : 'L'}${x(i)},${y(v)}`).join(' ');
+      const base = y(large ? 50 : 0);
+      return `<svg class="trend-line" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(label)}">
+        <title>${escapeHtml(label)}</title>
+        <path d="M0,${base}H100" stroke="var(--muted)" stroke-opacity=".55" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
+        <path d="${path}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      </svg>`;
+    }
+
+    function miniTrend(history, row) {
+      const recent = history.slice(-sparkPeriods);
+      const values = recent.map(day => day.rates.get(row.index_code));
+      const valid = values.filter(Number.isFinite);
+      if (valid.length < 2 || !values.some((v,i) => v != null && values[i-1] != null)) return '—';
+      const label = recent.map((day,i) => day.date + ' ' + formatValue(values[i],'deviation_rate')).join(' · ');
+      const low = Math.min(0,...valid), high = Math.max(0,...valid);
+      return `<span class="spark ${metricColor(row.deviation_rate,0)}">${trendLine(values, low || (high ? 0 : -1), high || (low ? 0 : 1), label)}</span>`;
+    }
+
+    function strengthChart(history) {
+      const values = history.map(day => day.share);
+      const valid = values.filter(Number.isFinite);
+      if (!valid.length) return '';
+      const delta = values.at(-1) == null || values.at(-2) == null ? null : values.at(-1) - values.at(-2);
+      const change = delta == null ? '暂无上期对比' : '较上期 ' + (delta > 0 ? '+' : '') + delta.toFixed(1) + ' 个百分点';
+      const range = valid.length < 5 ? '' : `近 ${valid.length} 期低点 ${Math.min(...valid).toFixed(1)}% · 高点 ${Math.max(...valid).toFixed(1)}%`;
+      const points = history.map(({date,share}, i) => {
+        if (share == null) return '';
+        const label = escapeHtml(date + ' · YES ' + share.toFixed(1) + '%');
+        return `<button type="button" data-date="${escapeHtml(date)}" aria-label="${label}" style="left:${history.length === 1 ? 50 : i*100/(history.length-1)}%;top:${96-.92*share}%"></button>`;
+      }).join('');
+      return `<details class="strength" open><summary>市场强度 · YES 占比走势 <small>${valid.length === strengthPeriods ? `近 ${strengthPeriods} 期` : `已积累 ${valid.length} / ${strengthPeriods} 期`}</small></summary>
+        <div class="strength-body"><div><b class="${metricColor(delta,0)}">${change}</b>
+          <div>${range}</div><output>${values.at(-1) == null ? '本期数据不足' : `本期 YES ${values.at(-1).toFixed(1)}%`} · 滑动查看</output></div>
+          <div class="curve"><span>50%</span>${trendLine(values,0,100,'YES 占比，纵轴 0% 至 100%',true)}${points}
+          <div><span>${escapeHtml(history[0].date)}</span><span>${history.length > 1 ? escapeHtml(history.at(-1).date) : '等待更多报告'}</span></div></div>
+        </div></details>`;
+    }
+
+    function quadrantChart(members, history) {
+      const prior = history.at(-2);
+      const points = [];
+      for (const row of members) {
+        const old = prior?.rates.get(row.index_code), x = row.deviation_rate;
+        if (old == null || !Number.isFinite(x)) continue;
+        const y = +(x - old).toFixed(2);
+        const zone = y === 0 ? '变化持平' : x === 0 ? '位于均线' :
+          y > 0 ? (x > 0 ? '强势增强' : '弱势修复') : (x > 0 ? '强势回落' : '弱势延续');
+        points.push({x,y,zone,name:row.index_name,code:row.index_code});
+      }
+      if (!points.length) return '<p class="model-warning">暂无连续两期的偏离率数据。</p>';
+      points.sort((a,b) => b.y - a.y);
+      const extent = key => Math.max(.1,...points.map(p => Math.abs(p[key]))) * 1.1;
+      const width = extent('x'), height = extent('y');
+      const signed = v => (v > 0 ? '+' : '') + v.toFixed(2);
+      const labels = points.map(p => escapeHtml(`${p.name} · ${p.zone} · 偏离率 ${signed(p.x)}% · 变化 ${signed(p.y)} 个百分点`));
+      const zones = ['弱势修复','强势增强','弱势延续','强势回落'];
+      const items = points.map((p,i) => ({
+        ...p, attrs: `data-point="${i}" data-code="${escapeHtml(p.code)}" data-zone="${zones.indexOf(p.zone)}" aria-label="${labels[i]}"`
+      }));
+      const dots = items.map(({x,y,name,attrs}) => `<button type="button" ${attrs} style="left:${50+50*x/width}%;top:${50-50*y/height}%"><u></u><b>${escapeHtml(name)}</b></button>`).join('');
+      const list = items.map(({name,y,zone,attrs}) => `<button type="button" ${attrs}>${escapeHtml(name)}<span>${zone}</span><b>${signed(y)}</b></button>`).join('');
+      const groups = zones.map(zone => items.filter(p => p.zone === zone).sort((a,b) => Math.abs(b.y)-Math.abs(a.y)));
+      const titles = groups.map((rows,i) => `${zones[i]} · ${rows.length}`);
+      const zoneItem = ({name,y,attrs}) => `<button type="button" ${attrs}>${escapeHtml(name)}<b>${signed(y)}</b></button>`;
+      const cards = groups.map((rows,i) => `<div class="zone" data-zone="${i}"><h3>${titles[i]}</h3>
+        ${rows.slice(0,3).map(zoneItem).join('') || '<small>暂无标的</small>'}
+        ${rows.length > 3 ? `<details><summary>其余 ${rows.length-3} 项</summary>${rows.slice(3).map(zoneItem).join('')}</details>` : ''}
+        </div>`).join('');
+      const neutral = items.filter(p => !zones.includes(p.zone));
+      const boundary = neutral.map(({name,zone,attrs}) => `<button type="button" ${attrs}>${escapeHtml(name)} · ${zone}</button>`).join('');
+      return `<div class="quadrants">
+        <div class="quad-switch"><button type="button" aria-pressed="true">分区</button><button type="button" aria-pressed="false">坐标图</button></div>
+        <div class="zone-summary">较 ${escapeHtml(prior.date)} 的变化（百分点） · ${points.length} 项</div>
+        <div class="zone-grid">${cards}</div><div class="boundary">${boundary}</div>
+        <div class="legend">横轴 偏离率（%） · 纵轴 较 ${escapeHtml(prior.date)} 变化（百分点） · 可比 ${points.length} 项${neutral.length ? ` · 轴上 ${neutral.length} 项` : ''}</div>
+        <button type="button" class="quad-zoom" aria-pressed="false">放大查看</button>
+        <div class="quad-scroll"><div class="scatter">${titles.map((title,i) => `<span data-zone="${i}">${title}</span>`).join('')}
+          <i>0</i><small>+${height.toFixed(2)}</small><small>−${height.toFixed(2)}</small>
+          <em>−${width.toFixed(2)}%</em><em>+${width.toFixed(2)}%</em>${dots}</div></div>
+        <output class="reading">点选标的查看偏离率与变化</output>
+        <details class="quad-details"><summary>查看明细</summary>
+          <div class="quad-list">${list}</div></details></div>`;
+    }
+
+    function switchQuadrants(chart, coordinates) {
+      chart.classList.toggle('coordinates', coordinates);
+      chart.querySelectorAll('.quad-switch button').forEach((button,i) =>
+        button.setAttribute('aria-pressed', String(Boolean(i) === coordinates)));
+    }
+
+    function setChartZoom(chart, zoomed) {
+      const button = chart.querySelector('.quad-zoom');
+      chart.classList.toggle('zoomed', zoomed);
+      button.setAttribute('aria-pressed', String(zoomed));
+      button.textContent = zoomed ? '恢复全图' : '放大查看';
+      chart.querySelector('.quad-scroll').scrollLeft = 0;
+    }
+    document.getElementById('overview').addEventListener('click', event => {
+      const mode = event.target.closest('.quad-switch button');
+      if (mode) switchQuadrants(mode.closest('.quadrants'), mode === mode.parentElement.lastElementChild);
+      const zoom = event.target.closest('.quad-zoom');
+      if (zoom) setChartZoom(zoom.closest('.quadrants'), zoom.getAttribute('aria-pressed') !== 'true');
+    });
+
+    // Keep each point at its data coordinates. Only its caption can move.
+    function placePointNames(plot) {
+      const w = plot.clientWidth, h = plot.clientHeight;
+      if (!w || !h) return;
+      const bounds = plot.getBoundingClientRect();
+      const points = [...plot.querySelectorAll('button')].map(button => {
+        const box = button.getBoundingClientRect();
+        const label = button.querySelector('b');
+        label.hidden = false;
+        return {button, label, x: box.left + box.width/2 - bounds.left,
+          y: box.top + box.height/2 - bounds.top, width: label.offsetWidth, height: label.offsetHeight};
+      });
+      const occupied = points.map(({x,y}) => [x-7,y-7,x+7,y+7]);
+      for (const tick of plot.querySelectorAll('i, small, em')) {
+        const box = tick.getBoundingClientRect();
+        occupied.push([box.left-bounds.left, box.top-bounds.top, box.right-bounds.left, box.bottom-bounds.top]);
+      }
+      for (const [index, {button,label,x,y,width,height}] of points.entries()) {
+        const side = button.dataset.zone;
+        const upper = side === '0' || side === '1';
+        const negative = side === '0' || side === '2';
+        let best = Infinity, left, top;
+        const starts = [x+9,x-width-9,x-width/2,w/2+3,w/2-width-3, ...occupied.flatMap(([l,,r]) => [r+2,l-width-2])];
+        const sides = [...new Set(starts.map(l => Math.max(3, Math.min(w-width-3,l))))];
+        const onAxis = side === '-1';
+        // Search nearby rows on either side, preferring the same quadrant.
+        for (let row = 0; row <= h/4 && row*4 <= best + height; row++) {
+          for (const dy of row ? [-row*4,row*4] : [0]) {
+            const t = Math.max(27, Math.min(h-height-27, y-height/2+dy));
+            for (const l of sides) {
+              const dx = Math.max(l-x, x-l-width, 0);
+              let score = Math.hypot(dx, t+height/2-y) + Math.abs(l+width/2-x)*.08;
+              if (!onAxis && ((upper ? t+height > h/2-1 : t < h/2+1) ||
+                  (negative ? l+width > w/2-1 : l < w/2+1))) continue;
+              if (l<w/2 && l+width>w/2 || t<h/2 && t+height>h/2) score += 15;
+              if (score >= best) continue;
+              if (occupied.some(([a,b,c,d]) => l<c+1 && l+width>a-1 && t<d+1 && t+height>b-1)) continue;
+              // Prefer unobstructed leaders, including near-coincident points.
+              const vx = Math.max(l, Math.min(x,l+width))-x;
+              const vy = Math.max(t, Math.min(y,t+height))-y;
+              const length = Math.hypot(vx,vy);
+              for (let s=6; s<length; s+=3) {
+                const px = x+vx*s/length, py = y+vy*s/length;
+                if (occupied.some(([a,b,c,d],j) => j!==index && px>a && px<c && py>b && py<d)) {
+                  score += 100;
+                  break;
+                }
+              }
+              if (score >= best) continue;
+              best = score;
+              left = l;
+              top = t;
+            }
+          }
+        }
+        if (left == null) {
+          label.hidden = true;
+          button.querySelector('u').style.width = '0';
+          continue;
+        }
+        occupied.push([left,top,left+width,top+height]);
+        label.style.left = (9+left-x)+'px';
+        label.style.top = (9+top-y)+'px';
+        const dx = Math.max(left, Math.min(x,left+width))-x;
+        const dy = Math.max(top, Math.min(y,top+height))-y;
+        const line = button.querySelector('u');
+        const distance = Math.hypot(dx,dy);
+        for (let s=6; s<distance; s+=4) {
+          const px = x+dx*s/distance, py = y+dy*s/distance;
+          occupied.push([px-1,py-1,px+1,py+1]);
+        }
+        line.style.width = (distance > 10 || onAxis ? distance : 0)+'px';
+        line.style.transform = 'rotate('+Math.atan2(dy,dx)+'rad)';
+      }
+    }
+    const scatterObserver = new ResizeObserver(entries => {
+      for (const {target} of entries) {
+        placePointNames(target);
+        if (target.clientWidth && target.querySelector('b[hidden]') && target.clientHeight < 800) {
+          target.style.height = (target.clientHeight + 80) + 'px';
+        }
+      }
+    });
+
+    function highlightTrend(event) {
+      const item = event.target.closest('[data-point], .curve button');
+      if (event.type !== 'focusin' && event.type !== 'restore' && item?.matches('.curve button')) return;
+      if (event.type === 'mouseover' && event.sourceCapabilities?.firesTouchEvents) return;
+      if (!item) return;
+      const chart = item.closest('.quadrants, .strength');
+      chart.querySelectorAll('.highlight').forEach(el => el.classList.remove('highlight'));
+      if (item.dataset.point != null) {
+        chart.querySelectorAll('[data-point]').forEach(el => el.classList.toggle('highlight', el.dataset.point === item.dataset.point));
+      } else {
+        item.classList.add('highlight');
+        item.closest('.curve').style.setProperty('--cursor',item.style.left);
+      }
+      chart.querySelector('output').textContent = item.getAttribute('aria-label');
+    }
+    for (const type of ['click','focusin','mouseover']) document.querySelector('main').addEventListener(type, highlightTrend);
+
+    function trackStrength(event) {
+      const curve = event.target.closest('.curve');
+      if (!curve) return;
+      if (event.type === 'pointerdown') curve.setPointerCapture(event.pointerId);
+      const rect = curve.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width * 100;
+      let nearest, distance = Infinity;
+      for (const point of curve.querySelectorAll('button')) {
+        const d = Math.abs(parseFloat(point.style.left) - x);
+        if (d < distance) { distance = d; nearest = point; }
+      }
+      if (nearest) highlightTrend({target:nearest, type:'restore'});
+    }
+    for (const type of ['pointerdown','pointermove']) {
+      document.getElementById('overview').addEventListener(type, trackStrength);
+    }
+
+    function deviationChart(members, data) {
+      const group = members[0].group || 'market';
+      const previous = new Map((data.previous?.results || [])
+        .filter(row => row.group === group && Number.isFinite(row.deviation_rate))
+        .map(row => [row.index_code, row.deviation_rate]));
+      const rows = members.filter(row => Number.isFinite(row.deviation_rate))
+        .map(row => ({code: row.index_code, name: row.index_name, value: row.deviation_rate, old: previous.get(row.index_code)}))
+        .sort((a,b) => b.value - a.value);
+      if (!rows.length) return '';
+      const paired = rows.filter(row => row.old != null).length;
+      const values = rows.flatMap(row => [row.value, row.old ?? 0]);
+      const high = Math.max(0, ...values), low = Math.min(0, ...values);
+      const raw = Math.max(.01, (high - low) / 6);
+      const unit = 10 ** Math.floor(Math.log10(raw));
+      const step = [1, 2, 2.5, 5, 10].find(n => n * unit >= raw) * unit;
+      const above = Math.max(1, Math.ceil(high / step)), below = Math.max(1, Math.ceil(-low / step));
+      const ticks = Array.from({length: above + below + 1}, (_, i) => above - i);
+      const position = n => (above - n) * 100 / (above + below);
+      const axis = ticks.map(n => `<span style="top:${position(n)}%">${+(n * step).toFixed(3)}%</span>`).join('');
+      const grid = ticks.map(n => `<i class="${n ? '' : 'zero'}" style="top:${position(n)}%"></i>`).join('');
+      const bar = (v, color) => v == null ? '' :
+        `<i class="${color}" style="top:${position(Math.max(0,v) / step)}%;height:${Math.abs(v) / step * 100 / (above + below)}%"></i>`;
+      const pct = v => formatValue(v, 'deviation_rate');
+      const columns = rows.map(({code,name,value,old}) => {
+        const delta = old == null ? '' : ' · 变化 ' + (value > old ? '+' : '') + (value - old).toFixed(2) + ' 个百分点';
+        const label = name + (paired ? ' · 上期 ' + pct(old) : '') + ' · 本期 ' + pct(value) + delta;
+        return `<button type="button" class="comparison-item" data-code="${escapeHtml(code)}" aria-label="${escapeHtml(label)}">
+          <span class="pair">${bar(old,'prior')}${bar(value,value >= 0 ? 'above' : 'below')}</span>
+          <span class="instrument">${escapeHtml(name)}</span>
+          <b class="${metricColor(value,0)}">${pct(value)}</b></button>`;
+      }).join('');
+      const hint = paired ? '点选柱子查看两期差值' : '暂无可对比的上期数据';
+      return `<details class="comparison" open><summary>20日均线偏离率${paired ? ' · 两期对比' : ''}</summary>
+        <div class="legend">${paired ? `<span><i class="prior"></i>上期 ${escapeHtml(data.previous.report_date)}</span>` : ''}
+          <span>本期 ${escapeHtml(data.report_date || '')}</span><span><i class="above"></i>正偏离</span><span><i class="below"></i>负偏离</span></div>
+        <div class="plot"><div class="axis">${axis}</div><div class="plot-scroll">
+          <div class="columns" style="min-width:${rows.length * 66}px"><div class="grid-lines">${grid}</div>${columns}</div>
+        </div></div>
+        <div class="reading" aria-live="polite"><span>${hint}${paired && paired < rows.length ? ' · 部分标的缺少上期值' : ''}</span></div></details>`;
+    }
+
+    function showComparison(event) {
+      const item = event.target.closest('.comparison-item');
+      if (!item) return;
+      const chart = item.closest('.comparison');
+      chart.querySelector('.selected')?.classList.remove('selected');
+      item.classList.add('selected');
+      chart.querySelector('.reading').textContent = item.getAttribute('aria-label');
+    }
+    for (const type of ['click','focusin','mouseover']) tablesEl.addEventListener(type, showComparison);
 
     /** 插入 innerHTML 前转义文本，防止异常 JSON 中的 &lt; 等破坏页面 */
     function escapeHtml(s) {
@@ -122,7 +452,7 @@
       return value > threshold ? 'model-up' : 'model-down';
     }
 
-    function renderMobileQuote(row, scale) {
+    function renderMobileQuote(row, scale, spark) {
       const color = key => row[key] == null ? '' : (row[key] >= 0 ? 'model-up' : 'model-down');
       const fields = [['current_price','现价'],['threshold','20日均线'],['deviation_rate','偏离率'],['volume_ratio','量比'],
         ['rank_change','排名变化'],['status_change_time','状态转换时间'],['interval_change_pct','区间涨跌幅'],
@@ -140,14 +470,14 @@
       const deviation = row.deviation_rate;
       const barWidth = Number.isFinite(deviation) ? Math.min(50, Math.abs(deviation) / scale * 50) : 0;
       const rankText = row.rank_change == null ? '—' : row.rank_change > 0 ? `↑ ${row.rank_change}` : row.rank_change < 0 ? `↓ ${Math.abs(row.rank_change)}` : '持平';
-      return `<details class="quote-card ${row.is_status_change ? 'changed' : ''}">
+      return `<details data-code="${escapeHtml(row.index_code)}" class="quote-card ${row.is_status_change ? 'changed' : ''}">
         <summary class="quote-summary">
           <span class="quote-identity"><span class="quote-name"><span class="quote-rank">${formatValue(row.rank,'rank')}</span>${escapeHtml(row.index_name || '')}</span><span class="quote-code">${escapeHtml(row.index_code || '')} · ${formatTrendStatus(row.status)}${marker} <span class="expand-indicator" aria-hidden="true">⌄</span></span></span>
           <span class="quote-number ${color('price_change_pct')}" aria-label="涨幅 ${formatValue(row.price_change_pct,'price_change_pct')}">${formatValue(row.price_change_pct,'price_change_pct')}</span>
           <span class="quote-number metric-trend ${color('deviation_rate')}" aria-label="偏离率 ${formatValue(deviation,'deviation_rate')}"><span>${formatValue(deviation,'deviation_rate')}</span><span class="deviation-track" aria-hidden="true"><span class="deviation-bar ${deviation < 0 ? 'negative' : 'positive'}" style="width:${barWidth}%"></span></span></span>
           <span class="quote-number metric-volume ${metricColor(row.volume_ratio, 1)}" aria-label="量比 ${formatValue(row.volume_ratio,'volume_ratio')}">${formatValue(row.volume_ratio,'volume_ratio')}</span>
           <span class="quote-number metric-rank ${metricColor(row.rank_change, 0)}" aria-label="排名变化 ${rankText}">${rankText}</span>
-        </summary><dl class="quote-details">${values}</dl>${note ? `<p class="quote-warning">${escapeHtml(note)}</p>` : ''}</details>`;
+        </summary><dl class="quote-details"><div><dt>偏离率走势（最多${sparkPeriods}期）</dt><dd>${spark}</dd></div>${values}</dl>${note ? `<p class="quote-warning">${escapeHtml(note)}</p>` : ''}</details>`;
     }
 
     function setMobileView(mode) {
@@ -170,11 +500,13 @@
     document.getElementById('groupLinks').addEventListener('click', event => {
       const button = event.target.closest('[data-group-button]');
       if (button) {
+        const inResults = tablesEl.getBoundingClientRect().top <= phoneNav.offsetHeight + document.querySelector('.mobile-tools').offsetHeight + 4;
         selectGroup(button.dataset.groupButton);
-        const section = document.querySelector('.model-group.mobile-active');
-        if (section && section.getBoundingClientRect().top < document.querySelector('.mobile-tools').getBoundingClientRect().bottom) {
-          section.scrollIntoView({block: 'start'});
+        if (phone.matches) {
+          (inResults ? tablesEl : document.getElementById('overview')).scrollIntoView();
+          return;
         }
+        if (window.scrollY > 0) window.scrollTo(0,0);
       }
     });
     document.getElementById('mobileViewSelect').addEventListener('change', event => setMobileView(event.target.value));
@@ -205,14 +537,87 @@
       ].filter(Boolean).join(' · ');
     }
 
+    function captureReading() {
+      const active = tablesEl.querySelector('.mobile-active');
+      if (!active) return null;
+      const cutoff = phone.matches ? 110 : 0;
+      const visible = [...active.querySelectorAll('.quote-card, tbody tr, .comparison')].filter(item => {
+        const rect = item.getBoundingClientRect();
+        return rect.height && rect.bottom > cutoff && rect.top < innerHeight;
+      });
+      const anchor = visible.find(el => el.matches('.quote-card[open]')) || visible[0];
+      const groups = new Map([...tablesEl.querySelectorAll('.model-group')].map(section => [
+        section.dataset.group, {
+          expanded: new Set([...section.querySelectorAll('.quote-card[open]')].map(el => el.dataset.code)),
+          comparison: section.querySelector('.comparison')?.open,
+          selected: section.querySelector('.comparison-item.selected')?.dataset.code,
+          source: section.querySelector('.source-details').open
+        }
+      ]));
+      return {
+        groups, group:active.dataset.group, y:scrollY,
+        expandedZones: [...document.querySelectorAll('.zone details[open]')].map(el => el.parentElement.dataset.zone),
+        anchor:anchor && {code:anchor.dataset.code, top:anchor.getBoundingClientRect().top},
+        point:document.querySelector('.scatter .highlight')?.dataset.code,
+        date:document.querySelector('.curve .highlight')?.dataset.date,
+        offsets: ['.quad-scroll','.quad-list','.mobile-active .table-container','.mobile-active .plot-scroll','#groupLinks'].map(selector => {
+          const el = document.querySelector(selector);
+          return [selector,el?.scrollLeft,el?.scrollTop];
+        })
+      };
+    }
+
+    function restoreReading(state) {
+      if (!state) return;
+      for (const section of tablesEl.querySelectorAll('.model-group')) {
+        const saved = state.groups.get(section.dataset.group);
+        if (!saved) continue;
+        for (const card of section.querySelectorAll('.quote-card')) card.open = saved.expanded.has(card.dataset.code);
+        section.querySelector('.source-details').open = saved.source;
+        const comparison = section.querySelector('.comparison');
+        if (comparison && saved.comparison === false) comparison.open = false;
+        const selected = [...section.querySelectorAll('.comparison-item')].find(el => el.dataset.code === saved.selected);
+        if (selected) showComparison({target:selected});
+      }
+      if (tablesEl.dataset.activeGroup !== state.group) return;
+      for (const el of document.querySelectorAll('.zone details')) {
+        el.open = state.expandedZones.includes(el.parentElement.dataset.zone);
+      }
+      const point = [...document.querySelectorAll('.scatter button')].find(el => el.dataset.code === state.point);
+      const date = [...document.querySelectorAll('.curve button')].find(el => el.dataset.date === state.date);
+      for (const target of [point,date]) if (target) highlightTrend({target,type:'restore'});
+      for (const [selector,x,y] of state.offsets) {
+        const el = document.querySelector(selector);
+        if (el && x != null) el.scrollTo(x,y);
+      }
+      const row = state.anchor && [...tablesEl.querySelectorAll('.mobile-active :is(.quote-card, tbody tr, .comparison)')]
+        .find(el => el.dataset.code === state.anchor.code && el.offsetHeight);
+      if (row && state.y > 0) window.scrollBy(0,row.getBoundingClientRect().top - state.anchor.top);
+      else window.scrollTo(0,state.y);
+    }
+
+    function pinTableHeader() {
+      const table = tablesEl.querySelector('.mobile-active .model-table');
+      if (!table || !table.offsetWidth) return;
+      const top = phone.matches ? phoneNav.offsetHeight + document.querySelector('.mobile-tools').offsetHeight : 0;
+      const rect = table.getBoundingClientRect();
+      const dy = Math.max(0,Math.min(top-rect.top, rect.height-table.tHead.offsetHeight));
+      table.tHead.style.transform = `translateY(${dy}px)`;
+    }
+    window.addEventListener('scroll', pinTableHeader, {passive:true});
+    window.addEventListener('resize', pinTableHeader);
+    document.addEventListener('toggle', pinTableHeader, true);
+    document.getElementById('mobileViewSelect').addEventListener('change', pinTableHeader);
+
     async function displayData(data) {
+      const reading = captureReading();
       syncReportState(data);
       tablesEl.dataset.lastRendered = data.update_time || '';
       document.getElementById('metricNotes').textContent = data.metric_notes || '旧版结果尚无量比和排名变化。';
       const columns = [['rank','排名'],['index_name','名称'],['status','鱼盆状态'],
-        ['price_change_pct','涨跌幅'],['current_price','现价'],['threshold','20日均线'],
-        ['deviation_rate','偏离率'],['volume_ratio','量比'],['status_change_time','状态转换时间'],
-        ['interval_change_pct','区间涨跌幅'],['rank_change','排名变化'],['trade_date','行情日期'],['collected_at','采集时间（北京）']];
+        ['deviation_rate','偏离率'],['spark','偏离率走势'],['price_change_pct','涨跌幅'],
+        ['rank_change','排名变化'],['volume_ratio','量比'],['current_price','现价'],['threshold','20日均线'],
+        ['status_change_time','状态转换时间'],['interval_change_pct','区间涨跌幅'],['trade_date','行情日期'],['collected_at','采集时间（北京）']];
       const groupNames = {market:'鱼盆趋势模型',sector:'板块轮动',additional:'自选观察'};
       const qualityNames = {fresh:'接口数据',cache_fresh:'缓存',cache_stale:'过期缓存',lagging:'行情滞后',missing:'缺失'};
       const rows = data.results || [];
@@ -221,15 +626,20 @@
       document.getElementById('groupLinks').innerHTML = groups.map((group, index) =>
         `<button type="button" data-group-button="${escapeHtml(group)}" aria-pressed="false" aria-controls="model-group-${index}">${escapeHtml(groupLabels[group] || group)}</button>`).join('');
       const scale = Math.max(1, Math.ceil(Math.max(0, ...rows.map(row => Number.isFinite(row.deviation_rate) ? Math.abs(row.deviation_rate) : 0))));
+      histories.clear();
       tablesEl.innerHTML = groups.map((group, index) => {
         const members = rows.filter(row => (row.group || 'market') === group)
           .sort((a,b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
         const valid = members.filter(row => row.current_price != null).length;
-        const heading = `<div class="table-caption">有效标的 ${valid} / ${members.length}<span>按偏离率降序</span></div>`;
+        const history = groupHistory(data, group);
+        histories.set(group, history);
+        const sparks = new Map(members.map(row => [row, miniTrend(history, row)]));
+        const heading = `<div class="table-caption">有效标的 ${valid} / ${members.length}<span>走势近 ${Math.min(history.length,sparkPeriods)} 期 · 按偏离率降序</span></div>`;
         const header = columns.map(([key,label]) => `<th scope="col">${label}</th>`).join('');
         const body = members.map(row => {
           const title = row.error_reason || row.history_note || '';
           const cells = columns.map(([key]) => {
+            if (key === 'spark') return `<td>${sparks.get(row)}</td>`;
             let css = key === 'index_name' ? 'model-name' : 'model-number';
             if (['price_change_pct','interval_change_pct','deviation_rate'].includes(key) && row[key] != null) {
               css += row[key] >= 0 ? ' model-up' : ' model-down';
@@ -245,14 +655,18 @@
             }
             return `<td class="${css}">${value}${identity}</td>`;
           }).join('');
-          return `<tr class="${row.is_status_change ? 'model-changed' : ''} ${row.status === 'MISSING' ? 'model-missing' : ''}" title="${escapeHtml(title)}">${cells}</tr>`;
+          return `<tr data-code="${escapeHtml(row.index_code)}" class="${row.is_status_change ? 'model-changed' : ''} ${row.status === 'MISSING' ? 'model-missing' : ''}" title="${escapeHtml(title)}">${cells}</tr>`;
         }).join('');
         const detail = members.map(row => `<li><strong>${escapeHtml(row.index_name)}</strong>：${escapeHtml(qualityNames[row.data_quality] || '未标注')} · ${escapeHtml(row.source || '来源未知')} · 状态 ${escapeHtml(row.status || '未知')} · MA5/MA10 ${escapeHtml(row.ma5_ma10_signal || '—')}${row.error_reason ? ' · ' + escapeHtml(row.error_reason) : ''}${row.history_note ? ' · ' + escapeHtml(row.history_note) : ''}</li>`).join('');
         const partial = valid < members.length ? '<p class="model-warning">部分标的缺失，当前排名仅覆盖有效标的，本组排名变化暂不计算。</p>' : '';
-        const cards = members.map(row => renderMobileQuote(row, scale)).join('');
-        return `<section class="model-group" data-group="${escapeHtml(group)}" id="model-group-${index}">${heading}${partial}<p class="mobile-hint"><span class="metric-trend">横条：−${scale}% ← 0 → +${scale}%</span><span class="metric-volume">量比＝当日量 ÷ 前5日均量，盘中未折算</span><span class="metric-rank">↑ 上升 / ↓ 下降，比较前一报告交易日</span></p><div class="mobile-cards"><div class="quote-head" aria-hidden="true"><span>排名 / 名称</span><span>涨幅</span><span class="metric-trend">偏离率</span><span class="metric-volume">量比</span><span class="metric-rank">排名变化</span></div>${cards}</div><p class="table-hint">左右滑动查看全部数据，名称列固定显示</p><div class="table-container" tabindex="0" role="region" aria-label="${escapeHtml(groupNames[group] || group)}数据表，可横向滚动"><table class="model-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div><details class="source-details"><summary>数据来源、质量与鱼盆状态 · 排名对比日期 ${escapeHtml(members[0]?.rank_reference_date || '未知')}</summary><ul>${detail}</ul></details></section>`;
+        const cards = members.map(row => renderMobileQuote(row, scale, sparks.get(row))).join('');
+        return `<section class="model-group" data-group="${escapeHtml(group)}" id="model-group-${index}">${heading}${partial}<p class="mobile-hint"><span class="metric-trend">横条：−${scale}% ← 0 → +${scale}%</span><span class="metric-volume">量比＝当日量 ÷ 前5日均量，盘中未折算</span><span class="metric-rank">↑ 上升 / ↓ 下降，比较前一报告交易日</span></p><div class="mobile-cards"><div class="quote-head" aria-hidden="true"><span>排名 / 名称</span><span>涨幅</span><span class="metric-trend">偏离率</span><span class="metric-volume">量比</span><span class="metric-rank">排名变化</span></div>${cards}</div><p class="table-hint">左右滑动查看全部数据，名称列固定显示</p><div class="table-container" tabindex="0" role="region" aria-label="${escapeHtml(groupNames[group] || group)}数据表，可横向滚动"><table class="model-table"><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div><details class="source-details"><summary>数据来源、质量与鱼盆状态 · 排名对比日期 ${escapeHtml(members[0]?.rank_reference_date || '未知')}</summary><ul>${detail}</ul></details>
+          ${deviationChart(members, data)}
+        </section>`;
       }).join('');
       selectGroup(groups.includes(tablesEl.dataset.activeGroup) ? tablesEl.dataset.activeGroup : groups[0]);
+      restoreReading(reading);
+      pinTableHeader();
       if (!rows.length) tablesEl.innerHTML = '<p class="model-warning">暂无标的数据，等待定时更新。</p>';
     }
 

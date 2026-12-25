@@ -6,6 +6,63 @@ import os
 import time
 from pathlib import Path
 from uuid import uuid4
+from datetime import date
+from math import isfinite
+
+
+def deviation_snapshot(report):
+    rows = []
+    for row in report.get('results', []):
+        value = row.get('deviation_rate')
+        if row.get('index_code') and isinstance(value, (float, int)) and isfinite(value):
+            rows.append(dict(group=row.get('group') or 'market', index_code=row['index_code'],
+                             deviation_rate=value))
+            if row.get('status') in ('YES', 'NO'):
+                rows[-1]['status'] = row['status']
+    return dict(report_date=report.get('report_date'), results=rows)
+
+
+def previous_deviations(directory, current):
+    return next(deviation_history(directory, current), None)
+
+
+def deviation_history(directory, current):
+    """Yield one valid snapshot per earlier date, newest first."""
+    candidates = []
+    for prefix in ('deviations_', 'trend_result_'):
+        for path in directory.glob(prefix + '????-??-??.json'):
+            stamp = path.stem[len(prefix):]
+            try:
+                if date.fromisoformat(stamp).isoformat() == stamp and stamp < current:
+                    candidates.append((stamp, prefix == 'deviations_', path))
+            except ValueError:
+                continue
+    last = None
+    for stamp, _, path in sorted(candidates, reverse=True):
+        if stamp == last:
+            continue
+        try:
+            snapshot = deviation_snapshot(json.loads(path.read_text(encoding='utf-8')))
+            if snapshot['report_date'] == stamp and snapshot['results']:
+                last = stamp
+                yield snapshot
+        except (OSError, ValueError, AttributeError, TypeError, OverflowError):
+            continue
+
+
+def write_latest_report(path, report):
+    """Archive the last intraday values when the dashboard rolls to a new date."""
+    path = Path(path)
+    stamp = date.fromisoformat(report['report_date']).isoformat()
+    try:
+        old = json.loads(path.read_text(encoding='utf-8'))
+        prior = date.fromisoformat(old.get('report_date')).isoformat()
+        snapshot = deviation_snapshot(old) if prior < stamp else None
+    except (OSError, ValueError, AttributeError, TypeError, OverflowError):
+        snapshot = None
+    if snapshot and snapshot['results']:
+        write_json(path.with_name(f'deviations_{prior}.json'), snapshot)
+    write_json(path, report)
 
 
 def write_json(path, payload):

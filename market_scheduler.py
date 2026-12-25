@@ -16,7 +16,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from urllib3.exceptions import InvalidHeader
 
-from atomic_json import collection_lock, write_json
+from atomic_json import collection_lock, write_json, write_latest_report
 from index_data_source import IndexDataSource
 from index_trend_analyzer import IndexTrendAnalyzer
 from instrument_catalog import GROUP_NAMES, METRIC_NOTES
@@ -192,7 +192,7 @@ def publish(config, members, cache, state, due, now):
         if not row['is_stale'] and 'close_status' in entry and entry.get('session') == row.get('trade_date'):
             row['close_status'] = entry['close_status']
     if rows:
-        write_json(LATEST, dict(schema_version=3, results=rows, report_date=rows[0]['report_date'],
+        write_latest_report(LATEST, dict(schema_version=3, results=rows, report_date=rows[0]['report_date'],
                                 requested_date=str(now.date()), update_time=now.strftime('%Y-%m-%d %H:%M:%S'),
                                 groups=[{'id': g, 'name': GROUP_NAMES[g]} for g in ('market','sector')],
                                 metric_notes=METRIC_NOTES, summary=analyzer.get_status_change_summary(rows)))
